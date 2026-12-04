@@ -1,0 +1,942 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GTA Дубляж</title>
+<style>
+  :root{
+    --bg:#0e1013; --panel:#171a1f; --line:#262a31; --text:#e7e9ee; --muted:#8a919c;
+    --accent:#f2b134; --ok:#3ecf8e; --bad:#ff5d5d; --blue:#5ab0ff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+  header h1{font-size:17px;margin:0 12px 0 0;letter-spacing:.2px}
+  header h1 span{color:var(--accent)}
+  button{background:#232830;color:var(--text);border:1px solid #333a44;border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+  button:hover{border-color:#4a5360}
+  button.primary{background:var(--accent);color:#16120a;border-color:var(--accent);font-weight:600}
+  button.on{background:var(--ok);border-color:var(--ok);color:#06150e;font-weight:600}
+  button:disabled{opacity:.45;cursor:default}
+  .pill{font-size:12px;padding:3px 9px;border-radius:99px;background:#20242b;color:var(--muted);border:1px solid var(--line)}
+  .pill b{color:var(--text);font-weight:600}
+  main{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:16px;padding:16px;max-width:1500px;margin:0 auto}
+  @media (max-width:1000px){main{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:16px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:0 0 10px}
+  #preview{width:100%;display:block;background:#000;border-radius:8px;cursor:crosshair;touch-action:none;user-select:none}
+  .hint{color:var(--muted);font-size:12.5px;margin-top:6px}
+  #crop{max-width:100%;max-height:140px;display:block;background:#000;border-radius:6px;margin-top:6px;image-rendering:auto}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0}
+  .grid2{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px 10px;align-items:center}
+  .grid2 label{color:var(--muted);font-size:13px}
+  input[type=text],input[type=password],input[type=number],select{width:100%;background:#0f1216;color:var(--text);border:1px solid #2f3540;border-radius:7px;padding:6px 8px;font:inherit}
+  input[type=range]{width:100%}
+  table{width:100%;border-collapse:collapse}
+  th{font-weight:500;color:var(--muted);font-size:12px;text-align:left;padding:4px}
+  td{padding:3px 4px;vertical-align:middle}
+  td input,td select{padding:4px 6px;font-size:13px}
+  td button{padding:4px 8px;font-size:12px}
+  .meter{height:6px;background:#0f1216;border-radius:4px;overflow:hidden;flex:1;min-width:80px}
+  .meter i{display:block;height:100%;width:0;background:var(--blue);transition:width .2s}
+  #state{font-weight:600}
+  #log{max-height:360px;overflow:auto;font-size:13.5px}
+  .entry{padding:6px 0;border-bottom:1px solid var(--line)}
+  .entry .who{font-weight:700;margin-right:6px}
+  .entry .meta{color:var(--muted);font-size:11.5px;margin-left:6px}
+  .entry.err{color:var(--bad)}
+  .entry.sys{color:var(--muted)}
+  details summary{cursor:pointer;color:var(--accent);font-weight:600}
+  details ol{padding-left:20px;margin:8px 0}
+  details li{margin:4px 0}
+  code{background:#0f1216;padding:1px 5px;border-radius:4px}
+  video{position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0}
+</style>
+</head>
+<body>
+<header>
+  <h1>GTA <span>Дубляж</span></h1>
+  <button id="btnCapture" class="primary">Выбрать окно PS Remote Play</button>
+  <button id="btnDemo" title="Тестовые субтитры без игры">Демо</button>
+  <button id="btnDub" disabled>Дубляж: выкл</button>
+  <button id="btnForce" disabled title="Прочитать область прямо сейчас">Прочитать сейчас</button>
+  <button id="btnSkip" title="Остановить текущую реплику и очистить очередь">Стоп звук</button>
+  <span class="pill">Распознано: <b id="stOcr">0</b></span>
+  <span class="pill">Очередь: <b id="stQueue">0</b></span>
+  <span class="pill">≈ <b id="stCost">$0.000</b></span>
+</header>
+
+<div id="showcase" hidden style="margin:16px 16px 0;padding:12px 14px;border:1px solid #4a3a14;background:#2a2110;border-radius:10px;color:#f5d48a;font-size:13.5px">
+  <b>Это демонстрация.</b> Нажмите «Демо», затем «Дубляж: вкл»: на тестовой сцене видно, как реплики распознаются и озвучиваются разными голосами для каждого персонажа.
+  В полной версии страница захватывает окно PS Remote Play, читает субтитры через GPT и озвучивает голосами OpenAI. Для этого её открывают как файл в Chrome: здесь браузер запрещает захват экрана и внешние запросы.
+</div>
+
+<main>
+  <section>
+    <div class="card">
+      <h2>Экран игры</h2>
+      <canvas id="preview" width="960" height="540"></canvas>
+      <div class="hint">Рамка — зона субтитров (вместе с именем говорящего). Тяните за <b>середину</b>, чтобы двигать, за <b>края и углы</b> — чтобы менять размер, по пустому месту — чтобы нарисовать заново. Стрелки — сдвиг, Shift+стрелки — размер (Alt — точнее). Область запоминается.</div>
+      <div class="row">
+        <button id="btnRegionReset">Сбросить область</button>
+        <button id="btnRegionFull" title="Широкая область по низу экрана">Весь низ экрана</button>
+        <span class="pill" id="regionInfo"></span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <span id="state" style="color:var(--muted)">Источник не выбран</span>
+        <div class="meter" title="Сколько «светлых» пикселей текста в области"><i id="meter"></i></div>
+      </div>
+      <div class="hint">Что уходит на распознавание:</div>
+      <canvas id="crop" width="10" height="10"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>Журнал реплик</h2>
+      <div id="log"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="card">
+      <h2>Настройки</h2>
+      <div class="grid2">
+        <label>OpenAI API-ключ</label>
+        <input type="password" data-k="apiKey" placeholder="sk-..." autocomplete="off">
+
+        <label>Распознавание</label>
+        <select data-k="ocr">
+          <option value="gpt">GPT (точно, понимает имена и пол)</option>
+          <option value="free">Бесплатно, без API (Tesseract)</option>
+        </select>
+
+        <label>Голоса</label>
+        <select data-k="tts">
+          <option value="openai">OpenAI (живые голоса)</option>
+          <option value="browser">Голоса системы (бесплатно)</option>
+        </select>
+
+        <label>Модель распознавания</label>
+        <input type="text" data-k="vision">
+
+        <label>Модель голоса</label>
+        <input type="text" data-k="ttsModel">
+
+        <label>Переводить на русский</label>
+        <label style="color:var(--text)"><input type="checkbox" data-k="translate"> если субтитры не на русском (только GPT)</label>
+
+        <label>Без имени = последний</label>
+        <label style="color:var(--text)"><input type="checkbox" data-k="useLast"> реплика без имени — голосом последнего говорящего</label>
+
+        <label>Опрос экрана, мс</label>
+        <input type="number" data-k="interval" min="150" max="2000" step="50">
+
+        <label>Порог яркости текста</label>
+        <input type="range" data-k="bright" min="120" max="250" step="5">
+
+        <label>Скорость речи</label>
+        <input type="range" data-k="rate" min="0.8" max="1.6" step="0.05">
+
+        <label>Громкость</label>
+        <input type="range" data-k="volume" min="0" max="1" step="0.05">
+
+        <label>Пропуск, если отстаёт, сек</label>
+        <input type="number" data-k="maxLag" min="3" max="60" step="1">
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="btnTestKey">Проверить голос</button>
+        <span class="hint" style="margin:0">Ключ хранится только в этом браузере.</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Персонажи и голоса</h2>
+      <div class="row" style="margin-top:0">
+        <button id="presetVI">+ GTA VI</button>
+        <button id="presetV">+ GTA V</button>
+        <button id="addChar">+ Персонаж</button>
+        <button id="clearCast" title="Удалить всех">Очистить</button>
+      </div>
+      <table>
+        <thead><tr><th style="width:30%">Имена (через запятую)</th><th>Пол</th><th>Голос</th><th>Характер голоса</th><th></th></tr></thead>
+        <tbody id="castBody"></tbody>
+      </table>
+      <div class="hint">Новые говорящие добавляются сами: пол определяется по имени, каждому даётся свой свободный голос. Две женщины — два разных женских голоса.</div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Как настроить</summary>
+        <ol>
+          <li>В GTA: Настройки → Экран/Субтитры → <b>Субтитры: вкл</b>, имена говорящих: вкл. Громкость <b>диалогов</b> — на 0 (музыку и эффекты оставьте).</li>
+          <li>Запустите PS Remote Play на этом ноутбуке. Окно не сворачивайте (можно перекрыть другими окнами).</li>
+          <li>Откройте эту страницу в <b>Google Chrome</b>, вставьте API-ключ.</li>
+          <li>«Выбрать окно PS Remote Play» → вкладка «Окно» → выберите PS Remote Play. Если macOS спросит доступ к записи экрана — разрешите Chrome и перезапустите его.</li>
+          <li>Протяните рамку по зоне субтитров на превью, нажмите «Дубляж: вкл».</li>
+          <li>Если окно приходит чёрным — выберите вместо окна «Весь экран».</li>
+        </ol>
+        <div class="hint">Примерная цена с GPT: распознавание ~$0.0003 за реплику + голос ~$0.015 за минуту речи. Час игры обычно $0.5–1.5.</div>
+      </details>
+    </div>
+  </section>
+</main>
+
+<video id="video" muted playsinline></video>
+
+<script>
+(() => {
+'use strict';
+const $ = s => document.querySelector(s);
+
+/* ---------------- settings & storage ---------------- */
+const LS_S = 'gtadub.settings.v1', LS_C = 'gtadub.cast.v1';
+const store = {
+  get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const DEF = {
+  apiKey:'', ocr:'gpt', tts:'openai', vision:'gpt-4.1-mini', ttsModel:'gpt-4o-mini-tts',
+  translate:true, useLast:true, interval:400, bright:185, rate:1, volume:1, maxLag:10,
+  region:{x:.12, y:.76, w:.76, h:.2}
+};
+const S = Object.assign({}, DEF, store.get(LS_S) || {});
+const saveS = () => store.set(LS_S, S);
+
+// Inside a sandboxed frame (claude.ai link) screen capture and calls to OpenAI are blocked:
+// run as a showcase — demo scene, simulated recognition, system voices.
+const SHOWCASE = (() => { try { return window.self !== window.top; } catch { return true; } })();
+const ttsMode = () => SHOWCASE ? 'browser' : S.tts;
+let sourceIsDemo = false, demoLine = null;
+if (SHOWCASE) document.getElementById('showcase').hidden = false;
+
+const VOICES = ['alloy','ash','ballad','coral','echo','fable','nova','onyx','sage','shimmer','verse','marin','cedar'];
+const MALE_POOL = ['onyx','ash','echo','ballad','verse','cedar','fable'];
+const FEMALE_POOL = ['nova','coral','shimmer','sage','marin','alloy'];
+
+const PRESETS = {
+  VI: [
+    ['Lucia, Люсия, Лусия, Лючия','female','marin','уверенная, дерзкая, с латиноамериканским темпераментом'],
+    ['Jason, Джейсон','male','cedar','спокойный, низкий, немного уставший'],
+    ['Cal, Кэл, Кал','male','echo','нервный, болтливый, параноик'],
+    ['Boobie, Буби','male','onyx','солидный, неторопливый бизнесмен'],
+    ["Dre'Quan, ДреКуан, Дре'Куан, Дрекуан",'male','ballad','амбициозный, напористый'],
+    ['Roxy, Рокси','female','coral','бойкая, насмешливая'],
+    ['Bae-Luxe, Бэй-Люкс, Бей-Люкс, Bae, Бэй','female','nova','весёлая, яркая'],
+    ['Raul, Рауль','male','verse','харизматичный, опасный'],
+    ['Brian, Брайан','male','fable','старый ворчливый делец'],
+  ],
+  V: [
+    ['Michael, Майкл','male','onyx','уставший, ироничный, за сорок'],
+    ['Franklin, Франклин','male','echo','молодой, уличный, спокойный'],
+    ['Trevor, Тревор','male','ash','безумный, агрессивный, хриплый'],
+    ['Lamar, Ламар','male','verse','быстрый, болтливый, весёлый'],
+    ['Lester, Лестер','male','fable','занудный умник'],
+    ['Amanda, Аманда','female','coral','раздражённая, саркастичная'],
+    ['Tracey, Трейси','female','nova','капризная девушка'],
+    ['Jimmy, Джимми','male','ballad','избалованный подросток'],
+    ['Wade, Уэйд','male','cedar','простодушный, медленный'],
+    ['Denise, Дениз','female','sage','громкая, ворчливая тётя'],
+    ['Ron, Рон','male','alloy','нервный, тараторит'],
+  ]
+};
+
+let cast = store.get(LS_C);
+const saveCast = () => store.set(LS_C, cast);
+
+function uid(){ return Math.random().toString(36).slice(2,9); }
+function addPreset(name, silent){
+  for (const [names, gender, voice, note] of PRESETS[name]) {
+    const first = names.split(',')[0];
+    if (findMember(first)) continue;
+    cast.push({id:uid(), names, gender, voice, note});
+  }
+  saveCast(); if (!silent) renderCast();
+}
+
+/* ---------------- text helpers ---------------- */
+const norm = s => (s||'').toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim();
+const aliases = m => m.names.split(',').map(norm).filter(Boolean);
+const displayName = m => (m.names.split(',')[0] || '—').trim();
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function findMember(speaker){
+  const n = norm(speaker); if (!n) return null;
+  for (const m of cast) if (aliases(m).includes(n)) return m;
+  const w = n.split(' ')[0];
+  for (const m of cast) if (aliases(m).some(a => a === w || a.split(' ')[0] === w)) return m;
+  // tolerate OCR typos (Джейсон → Джеисон / зйсон)
+  if (n.length >= 4) {
+    let best = null, bestS = 0;
+    for (const m of cast) for (const a of aliases(m)) {
+      const s = similarity(a, n);
+      if (s > bestS) { bestS = s; best = m; }
+    }
+    if (bestS >= 0.55) return best;
+  }
+  return null;
+}
+
+if (!Array.isArray(cast)) { cast = []; addPreset('VI', true); }
+
+const FEM_NAMES = new Set(('lucia люсия лусия лючия amanda аманда tracey tracy трейси denise дениз tanisha таниша roxy рокси bae бэй бей ' +
+  'molly молли patricia патриция mary мэри karen карен kim ким lisa лиза sarah сара jessica джессика ashley эшли emily эмили ' +
+  'nicole николь michelle мишель kate кейт katie кэти jenny дженни jennifer дженнифер maria мария ann энн anna анна ' +
+  'mom мама mother мать woman женщина girl девушка lady леди ms миссис mrs мисс grandma бабушка wife жена sister сестра').split(' '));
+const MALE_A = new Set('никита илья лука кузьма фома саша миша гоша вова дима коля толя паша папа дядя joshua luca nikita elijah ezra noah andrea'.split(' '));
+
+function guessGender(name){
+  const w = norm(name).split(' ')[0];
+  if (!w) return 'male';
+  if (FEM_NAMES.has(w)) return 'female';
+  if (MALE_A.has(w)) return 'male';
+  if (/[а-я]/.test(w)) return /[ая]$/.test(w) ? 'female' : 'male';
+  return /a$/.test(w) ? 'female' : 'male';
+}
+
+function similarity(a, b){
+  a = norm(a); b = norm(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length > 6 && b.length > 6 && (a.includes(b) || b.includes(a))) return 0.9;
+  const m = a.length, n = b.length;
+  let prev = new Array(n+1), cur = new Array(n+1);
+  for (let j=0;j<=n;j++) prev[j]=j;
+  for (let i=1;i<=m;i++){
+    cur[0]=i;
+    for (let j=1;j<=n;j++) cur[j] = Math.min(prev[j]+1, cur[j-1]+1, prev[j-1] + (a[i-1]===b[j-1]?0:1));
+    [prev,cur]=[cur,prev];
+  }
+  return 1 - prev[n] / Math.max(m,n);
+}
+
+function pickVoice(gender){
+  const pool = gender === 'female' ? FEMALE_POOL : MALE_POOL;
+  const used = cast.map(c => c.voice);
+  return pool.find(v => !used.includes(v)) || pool[cast.filter(c => c.gender === gender).length % pool.length];
+}
+
+function colorFor(name){
+  let h = 0; for (const ch of name) h = (h*31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${h} 75% 65%)`;
+}
+
+/* ---------------- UI: settings ---------------- */
+document.querySelectorAll('[data-k]').forEach(el => {
+  const k = el.dataset.k;
+  if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = S[k];
+  el.addEventListener('input', () => {
+    S[k] = el.type === 'checkbox' ? el.checked : (el.type === 'number' || el.type === 'range') ? Number(el.value) : el.value.trim();
+    saveS();
+    if (k === 'interval') restartTicker();
+    if (k === 'ocr' && S.ocr === 'free') getTess().catch(e => log('err', 'Tesseract: ' + e.message));
+  });
+});
+
+/* ---------------- UI: cast ---------------- */
+function renderCast(){
+  const tb = $('#castBody'); tb.innerHTML = '';
+  for (const m of cast) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input class="names" type="text" value="${esc(m.names)}"></td>
+      <td><select class="g"><option value="male">М</option><option value="female">Ж</option></select></td>
+      <td><select class="v">${VOICES.map(v => `<option>${v}</option>`).join('')}</select></td>
+      <td><input class="note" type="text" value="${esc(m.note||'')}" placeholder="напр. хриплый, злой"></td>
+      <td style="white-space:nowrap"><button class="t" title="Прослушать">▶</button> <button class="x" title="Удалить">✕</button></td>`;
+    tr.querySelector('.g').value = m.gender;
+    tr.querySelector('.v').value = VOICES.includes(m.voice) ? m.voice : 'alloy';
+    tr.querySelector('.names').oninput = e => { m.names = e.target.value; saveCast(); };
+    tr.querySelector('.note').oninput = e => { m.note = e.target.value; saveCast(); };
+    tr.querySelector('.g').onchange = e => { m.gender = e.target.value; saveCast(); };
+    tr.querySelector('.v').onchange = e => { m.voice = e.target.value; saveCast(); };
+    tr.querySelector('.x').onclick = () => { cast = cast.filter(c => c !== m); saveCast(); renderCast(); };
+    tr.querySelector('.t').onclick = () => enqueue({member:m, text:`Привет, я ${displayName(m)}. Вот так звучит мой голос в дубляже.`, tone:'', t:Date.now(), test:true});
+    tb.appendChild(tr);
+  }
+}
+$('#presetVI').onclick = () => addPreset('VI');
+$('#presetV').onclick = () => addPreset('V');
+$('#addChar').onclick = () => { cast.push({id:uid(), names:'Новый', gender:'male', voice:pickVoice('male'), note:''}); saveCast(); renderCast(); };
+$('#clearCast').onclick = () => { if (confirm('Удалить всех персонажей?')) { cast = []; saveCast(); renderCast(); } };
+renderCast();
+
+/* ---------------- log & stats ---------------- */
+const stats = {ocr:0, cost:0};
+function updStats(){
+  $('#stOcr').textContent = stats.ocr;
+  $('#stQueue').textContent = queue.length + (playing ? 1 : 0);
+  $('#stCost').textContent = '$' + stats.cost.toFixed(3);
+}
+function log(kind, text, who, meta){
+  const box = $('#log');
+  const d = document.createElement('div');
+  d.className = 'entry ' + (kind === 'line' ? '' : kind);
+  const time = new Date().toLocaleTimeString('ru-RU');
+  d.innerHTML = (who ? `<span class="who" style="color:${colorFor(who)}">${esc(who)}:</span>` : '') +
+    esc(text) + `<span class="meta">${time}${meta ? ' · ' + esc(meta) : ''}</span>`;
+  box.prepend(d);
+  while (box.children.length > 80) box.lastChild.remove();
+}
+function setState(t, color){ const el = $('#state'); el.textContent = t; el.style.color = color || 'var(--text)'; }
+
+/* ---------------- capture ---------------- */
+const video = $('#video');
+const preview = $('#preview'), pctx = preview.getContext('2d');
+const frameBuf = document.createElement('canvas'), fctx = frameBuf.getContext('2d');
+frameBuf.width = frameBuf.height = 1; // "no frame yet" until the first capture
+let stream = null, track = null, imageCapture = null, demoTimer = null;
+let dubbing = false;
+
+async function useStream(s, label){
+  stopCapture();
+  stream = s; track = s.getVideoTracks()[0];
+  sourceIsDemo = label === 'демо';
+  video.srcObject = s;
+  try { await video.play(); } catch {}
+  imageCapture = (window.ImageCapture && track) ? new ImageCapture(track) : null;
+  track.addEventListener('ended', () => { log('sys', 'Захват остановлен'); stopCapture(); });
+  $('#btnDub').disabled = false; $('#btnForce').disabled = false;
+  setState('Источник: ' + label, 'var(--ok)');
+  log('sys', 'Источник подключён: ' + label);
+  restartTicker();
+}
+function stopCapture(){
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (demoTimer) { cancelAnimationFrame(demoTimer); demoTimer = null; }
+  stream = track = imageCapture = null; video.srcObject = null;
+  setDubbing(false);
+  $('#btnDub').disabled = true; $('#btnForce').disabled = true;
+  setState('Источник не выбран', 'var(--muted)');
+}
+
+$('#btnCapture').onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:10}, audio:false});
+    await useStream(s, 'экран/окно');
+  } catch (e) {
+    if (SHOWCASE) log('err', 'В этой демонстрации браузер запрещает захват экрана. Нажмите «Демо», а для игры откройте полную версию как файл в Chrome.');
+    else if (e.name !== 'NotAllowedError') log('err', 'Не удалось захватить экран: ' + e.message);
+  }
+};
+
+/* demo: fake GTA-style subtitles on a canvas stream */
+$('#btnDemo').onclick = () => {
+  const c = document.createElement('canvas'); c.width = 1280; c.height = 720;
+  const x = c.getContext('2d');
+  const lines = [
+    ['Люсия','#f5c542','Джейсон, ты слышал? Копы уже у нас на хвосте.'],
+    ['Джейсон','#5ab0ff','Спокойно. Держись ближе ко мне и не высовывайся.'],
+    ['','',''],
+    ['Кэл','#7be07b','Ребята, я тут нашёл в сети кое-что интересное.'],
+    ['Рокси','#ff7ad9','Дорогуша, если это опять про инопланетян — я ухожу.'],
+    ['Бэй-Люкс','#ff9f5a','Нет-нет, пусть расскажет! Мне уже интересно.'],
+    ['','',''],
+  ];
+  const t0 = performance.now();
+  const draw = () => {
+    const t = (performance.now() - t0) / 1000;
+    const g = x.createLinearGradient(0,0,1280,720);
+    g.addColorStop(0, `hsl(${(t*20)%360} 40% 22%)`); g.addColorStop(1, `hsl(${(t*20+120)%360} 40% 12%)`);
+    x.fillStyle = g; x.fillRect(0,0,1280,720);
+    x.fillStyle = 'rgba(255,255,255,.06)';
+    for (let i=0;i<8;i++) x.fillRect(((t*60 + i*170) % 1400) - 100, 200 + i*25, 80, 160);
+    x.fillStyle = 'rgba(255,255,255,.25)'; x.font = '600 34px sans-serif'; x.fillText('DEMO · Vice City', 40, 70);
+    const [name, col, text] = lines[Math.floor(t / 3.8) % lines.length];
+    demoLine = text ? {speaker: name, text} : null;
+    if (text) {
+      x.font = '600 34px sans-serif'; x.textAlign = 'left'; x.lineJoin = 'round';
+      const full = name + ': ' + text, w = x.measureText(full).width;
+      let px = 640 - w/2; const py = 640;
+      x.lineWidth = 6; x.strokeStyle = '#000';
+      x.strokeText(name + ':', px, py); x.fillStyle = col; x.fillText(name + ':', px, py);
+      px += x.measureText(name + ': ').width;
+      x.strokeText(text, px, py); x.fillStyle = '#fff'; x.fillText(text, px, py);
+    }
+    demoTimer = requestAnimationFrame(draw);
+  };
+  draw();
+  const s = c.captureStream(15);
+  useStream(s, 'демо').then(() => { demoTimer = requestAnimationFrame(draw); });
+};
+
+/* region editing: draw new / move / resize by edges & corners / arrow keys */
+const DEF_REGION = {x:.12, y:.76, w:.76, h:.2};
+const MIN_W = 0.03, MIN_H = 0.02;
+let drag = null, draftR = null;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function canvasPos(e){
+  const r = preview.getBoundingClientRect();
+  return {x: clamp((e.clientX - r.left) / r.width, 0, 1), y: clamp((e.clientY - r.top) / r.height, 0, 1)};
+}
+// what is under the pointer: {l,r,t,b} edges for resize, 'move' inside, null outside
+function hitTest(e){
+  const rc = preview.getBoundingClientRect(), R = S.region, tol = 9;
+  const px = e.clientX - rc.left, py = e.clientY - rc.top;
+  const L = R.x*rc.width, T = R.y*rc.height, Rr = (R.x+R.w)*rc.width, B = (R.y+R.h)*rc.height;
+  const inX = px > L - tol && px < Rr + tol, inY = py > T - tol && py < B + tol;
+  if (!inX || !inY) return null;
+  const e2 = {l: Math.abs(px - L) < tol, r: Math.abs(px - Rr) < tol, t: Math.abs(py - T) < tol, b: Math.abs(py - B) < tol};
+  if (e2.l || e2.r || e2.t || e2.b) return {mode: 'resize', edges: e2};
+  return {mode: 'move'};
+}
+function cursorFor(h){
+  if (!h) return 'crosshair';
+  if (h.mode === 'move') return 'move';
+  const {l, r, t, b} = h.edges;
+  if ((l && t) || (r && b)) return 'nwse-resize';
+  if ((r && t) || (l && b)) return 'nesw-resize';
+  return (l || r) ? 'ew-resize' : 'ns-resize';
+}
+function normRegion(R){
+  let {x, y, w, h} = R;
+  w = clamp(w, MIN_W, 1); h = clamp(h, MIN_H, 1);
+  return {x: clamp(x, 0, 1 - w), y: clamp(y, 0, 1 - h), w, h};
+}
+function commitRegion(R, quiet){
+  S.region = normRegion(R); saveS(); resetDetector(); updRegionInfo();
+  if (!quiet) log('sys', 'Область субтитров обновлена');
+}
+function updRegionInfo(){
+  const R = draftR || S.region, el = $('#regionInfo');
+  if (el) el.textContent = `x ${Math.round(R.x*100)}% · y ${Math.round(R.y*100)}% · ${Math.round(R.w*100)}×${Math.round(R.h*100)}%`;
+}
+
+preview.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  try { preview.setPointerCapture(e.pointerId); } catch {}
+  const p = canvasPos(e), h = hitTest(e);
+  drag = h ? {...h, start: p, orig: {...S.region}} : {mode: 'new', start: p};
+  draftR = h ? {...S.region} : {x: p.x, y: p.y, w: 0, h: 0};
+  renderPreview();
+});
+preview.addEventListener('pointermove', e => {
+  if (!drag) { preview.style.cursor = cursorFor(hitTest(e)); return; }
+  const p = canvasPos(e), s = drag.start, dx = p.x - s.x, dy = p.y - s.y;
+  if (drag.mode === 'new') {
+    draftR = {x: Math.min(s.x, p.x), y: Math.min(s.y, p.y), w: Math.abs(dx), h: Math.abs(dy)};
+  } else if (drag.mode === 'move') {
+    const o = drag.orig;
+    draftR = {...o, x: clamp(o.x + dx, 0, 1 - o.w), y: clamp(o.y + dy, 0, 1 - o.h)};
+  } else {
+    const o = drag.orig, E = drag.edges;
+    let L = o.x, T = o.y, Rr = o.x + o.w, B = o.y + o.h;
+    if (E.l) L = clamp(L + dx, 0, Rr - MIN_W);
+    if (E.r) Rr = clamp(Rr + dx, L + MIN_W, 1);
+    if (E.t) T = clamp(T + dy, 0, B - MIN_H);
+    if (E.b) B = clamp(B + dy, T + MIN_H, 1);
+    draftR = {x: L, y: T, w: Rr - L, h: B - T};
+  }
+  updRegionInfo(); renderPreview();
+});
+function endDrag(){
+  if (!drag) return;
+  const mode = drag.mode, R = draftR;
+  drag = null; draftR = null;
+  if (mode !== 'new' || (R.w > MIN_W && R.h > MIN_H)) commitRegion(R);
+  updRegionInfo(); renderPreview();
+}
+preview.addEventListener('pointerup', endDrag);
+preview.addEventListener('pointercancel', endDrag);
+
+function nudgeRegion(dx, dy, resize){
+  const R = {...S.region};
+  if (resize) { R.w += dx; R.h += dy; } else { R.x += dx; R.y += dy; }
+  commitRegion(R, true); renderPreview();
+}
+$('#btnRegionReset').onclick = () => { commitRegion(DEF_REGION); renderPreview(); };
+$('#btnRegionFull').onclick = () => { commitRegion({x: .02, y: .62, w: .96, h: .36}); renderPreview(); };
+
+function renderPreview(){
+  pctx.fillStyle = '#000'; pctx.fillRect(0, 0, preview.width, preview.height);
+  if (frameBuf.width > 1) pctx.drawImage(frameBuf, 0, 0, preview.width, preview.height);
+  else { pctx.fillStyle = '#555'; pctx.font = '20px sans-serif'; pctx.textAlign = 'center'; pctx.fillText('Выберите окно PS Remote Play или нажмите «Демо»', preview.width/2, preview.height/2); pctx.textAlign = 'left'; }
+  const R = draftR || S.region;
+  const W = preview.width, H = preview.height;
+  pctx.fillStyle = 'rgba(0,0,0,.45)';
+  pctx.fillRect(0, 0, W, R.y*H); pctx.fillRect(0, (R.y+R.h)*H, W, H);
+  pctx.fillRect(0, R.y*H, R.x*W, R.h*H); pctx.fillRect((R.x+R.w)*W, R.y*H, W, R.h*H);
+  const col = dubbing ? '#3ecf8e' : '#f2b134';
+  pctx.strokeStyle = col; pctx.lineWidth = 2; pctx.setLineDash(drag ? [6,4] : []);
+  pctx.strokeRect(R.x*W, R.y*H, R.w*W, R.h*H); pctx.setLineDash([]);
+  // handles: corners + edge midpoints
+  const hs = Math.max(8, W / 90), xs = [R.x, R.x + R.w/2, R.x + R.w], ys = [R.y, R.y + R.h/2, R.y + R.h];
+  pctx.fillStyle = col; pctx.strokeStyle = '#000'; pctx.lineWidth = 1.5;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    if (i === 1 && j === 1) continue;
+    pctx.fillRect(xs[i]*W - hs/2, ys[j]*H - hs/2, hs, hs);
+    pctx.strokeRect(xs[i]*W - hs/2, ys[j]*H - hs/2, hs, hs);
+  }
+}
+
+/* ---------------- frame loop (worker timer: keeps running in background tabs) ---------------- */
+const ticker = new Worker(URL.createObjectURL(new Blob(
+  ['let id;onmessage=e=>{clearInterval(id);if(e.data>0)id=setInterval(()=>postMessage(0),e.data)}'], {type:'text/javascript'})));
+ticker.onmessage = () => tick();
+function restartTicker(){ ticker.postMessage(stream ? Math.max(150, S.interval || 400) : 0); }
+
+async function grab(){
+  if (imageCapture) { try { return await imageCapture.grabFrame(); } catch {} }
+  return video.videoWidth ? video : null;
+}
+
+let tickBusy = false, lastPreview = 0;
+async function tick(){
+  if (tickBusy || !track) return;
+  tickBusy = true;
+  let frame = null;
+  try {
+    frame = await grab();
+    if (!frame) return;
+    const fw = frame instanceof HTMLVideoElement ? frame.videoWidth : frame.width;
+    const fh = frame instanceof HTMLVideoElement ? frame.videoHeight : frame.height;
+    if (!fw || !fh) return;
+    const now = performance.now();
+    if (now - lastPreview > 300 || document.visibilityState === 'visible') {
+      const pw = 960, ph = Math.round(960 * fh / fw);
+      if (frameBuf.width !== pw || frameBuf.height !== ph) { frameBuf.width = pw; frameBuf.height = ph; preview.height = ph; }
+      fctx.drawImage(frame, 0, 0, pw, ph);
+      if (!drag) renderPreview();
+      lastPreview = now;
+    }
+    if (dubbing || forceNext) analyze(frame, fw, fh);
+  } catch (e) { console.warn(e); }
+  finally { if (frame && frame.close) frame.close(); tickBusy = false; }
+}
+
+/* ---------------- subtitle change detector ---------------- */
+const sig = document.createElement('canvas'), sctx = sig.getContext('2d', {willReadFrequently:true});
+let prevMask = null, prevCnt = 0, lastSent = null, unstableSince = 0, lastSendAt = 0, forceNext = false;
+function resetDetector(){ prevMask = null; lastSent = null; unstableSince = 0; }
+function maskDiff(a, b, ca, cb){ let d = 0; for (let i=0;i<a.length;i++) d += a[i] ^ b[i]; return d / Math.max(ca, cb, 1); }
+
+function analyze(frame, fw, fh){
+  const R = S.region;
+  const sx = R.x*fw, sy = R.y*fh, sw = R.w*fw, sh = R.h*fh;
+  if (sw < 8 || sh < 4) return;
+  const SW = 200, SH = Math.max(6, Math.round(SW * sh / sw));
+  if (sig.width !== SW || sig.height !== SH) { sig.width = SW; sig.height = SH; }
+  sctx.drawImage(frame, sx, sy, sw, sh, 0, 0, SW, SH);
+  const d = sctx.getImageData(0, 0, SW, SH).data, n = SW*SH;
+  const mask = new Uint8Array(n); let cnt = 0;
+  const thr = S.bright;
+  for (let i=0, j=0; j<n; i+=4, j++) {
+    if (Math.max(d[i], d[i+1], d[i+2]) > thr) { mask[j] = 1; cnt++; }
+  }
+  const ratio = cnt / n;
+  $('#meter').style.width = Math.min(100, ratio * 400) + '%';
+  const now = performance.now();
+
+  if (forceNext) {
+    forceNext = false; lastSent = {mask, cnt}; lastSendAt = now;
+    requestOCR(makeCrop(frame, sx, sy, sw, sh)); return;
+  }
+  if (ratio < 0.003) { prevMask = null; lastSent = null; unstableSince = 0; setState('Субтитров нет — жду', 'var(--muted)'); return; }
+
+  const dPrev = prevMask ? maskDiff(mask, prevMask, cnt, prevCnt) : 1;
+  prevMask = mask; prevCnt = cnt;
+  if (dPrev > 0.25) {
+    if (!unstableSince) unstableSince = now;
+    if (now - unstableSince < 2500) { setState('Текст меняется…', 'var(--blue)'); return; }
+  } else unstableSince = 0;
+
+  if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < 0.3) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
+  if (now - lastSendAt < 700) return;
+  lastSent = {mask, cnt}; lastSendAt = now;
+  setState('Распознаю…', 'var(--accent)');
+  requestOCR(makeCrop(frame, sx, sy, sw, sh));
+}
+
+function makeCrop(frame, sx, sy, sw, sh){
+  const c = document.createElement('canvas');
+  const scale = S.ocr === 'gpt' ? Math.min(1, 1024 / sw) : Math.min(2.5, 1800 / sw);
+  c.width = Math.max(1, Math.round(sw*scale)); c.height = Math.max(1, Math.round(sh*scale));
+  c.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const cv = $('#crop'); cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
+  return {canvas: c, t: Date.now()};
+}
+
+/* ---------------- OCR ---------------- */
+let ocrBusy = false, pendingCrop = null;
+function requestOCR(crop){ if (ocrBusy) { pendingCrop = crop; return; } runOCR(crop); }
+async function runOCR(crop){
+  ocrBusy = true;
+  try {
+    const lines = (SHOWCASE && sourceIsDemo) ? (demoLine ? [{...demoLine, gender: 'unknown', tone: '', ms: 0}] : [])
+      : S.ocr === 'gpt' ? await ocrGPT(crop) : await ocrFree(crop);
+    stats.ocr++; updStats();
+    for (const ln of lines) handleLine(ln, crop.t);
+  } catch (e) {
+    log('err', 'Распознавание: ' + e.message);
+  } finally {
+    ocrBusy = false;
+    if (pendingCrop) { const c = pendingCrop; pendingCrop = null; runOCR(c); }
+  }
+}
+
+function needKey(){ if (!S.apiKey) throw new Error('Вставьте OpenAI API-ключ в настройках (или выберите бесплатные режимы)'); }
+async function api(path, body){
+  needKey();
+  return fetch('https://api.openai.com/v1' + path, {
+    method: 'POST',
+    headers: {'Authorization': 'Bearer ' + S.apiKey, 'Content-Type': 'application/json'},
+    body: JSON.stringify(body)
+  });
+}
+async function apiError(r){
+  let t = ''; try { t = await r.text(); const j = JSON.parse(t); t = j.error?.message || t; } catch {}
+  return new Error(`HTTP ${r.status}: ${t.slice(0, 200)}`);
+}
+
+async function ocrGPT(crop){
+  const known = cast.map(m => `${displayName(m)} (${m.gender === 'female' ? 'ж' : 'м'})`).join(', ');
+  const sys = [
+    'Ты читаешь субтитры с кадра видеоигры GTA и готовишь их для озвучки.',
+    'Обычный формат строки: «Имя: реплика». Имя может быть цветным. На кадре может быть 1–2 реплики разных персонажей.',
+    'Верни строго JSON: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика","tone":"интонация 2-5 словами"}]}.',
+    'Если субтитров нет или текст нечитаем — {"lines":[]}. Ничего не придумывай, не добавляй текст, которого нет. Игнорируй элементы интерфейса, подсказки управления, деньги, карту.',
+    'gender определи по имени и по знанию персонажей GTA. Известные персонажи: ' + (known || 'нет') + '.',
+    S.translate ? 'Поле text всегда на русском: если субтитры на другом языке — переведи живо и естественно, как в хорошем дубляже, сохранив мат и сленг по смыслу. speaker оставь как на экране.'
+                : 'Поле text — дословно как на экране.',
+  ].join('\n');
+  const t0 = performance.now();
+  const r = await api('/chat/completions', {
+    model: S.vision,
+    response_format: {type: 'json_object'},
+    messages: [
+      {role: 'system', content: sys},
+      {role: 'user', content: [
+        {type: 'text', text: 'Субтитры на этом фрагменте кадра:'},
+        {type: 'image_url', image_url: {url: crop.canvas.toDataURL('image/jpeg', 0.85), detail: 'high'}}
+      ]}
+    ]
+  });
+  if (!r.ok) throw await apiError(r);
+  const j = await r.json();
+  const u = j.usage || {};
+  stats.cost += (u.prompt_tokens || 0) * 0.4e-6 + (u.completion_tokens || 0) * 1.6e-6;
+  const raw = j.choices?.[0]?.message?.content || '{}';
+  let parsed;
+  try { parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch { parsed = {lines: []}; }
+  const lines = Array.isArray(parsed.lines) ? parsed.lines : [];
+  lines.forEach(l => l.ms = Math.round(performance.now() - t0));
+  return lines;
+}
+
+/* free OCR via Tesseract.js */
+let tessWorker = null, tessLoading = null;
+function loadScript(src){
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('не удалось загрузить ' + src)); document.head.appendChild(s); });
+}
+function getTess(){
+  if (tessWorker) return Promise.resolve(tessWorker);
+  if (!tessLoading) tessLoading = (async () => {
+    log('sys', 'Загружаю бесплатный распознаватель (≈15 МБ, один раз)…');
+    if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+    const w = await Tesseract.createWorker(['rus', 'eng']);
+    await w.setParameters({tessedit_pageseg_mode: '6'});
+    tessWorker = w; log('sys', 'Бесплатный распознаватель готов');
+    return w;
+  })().catch(e => { tessLoading = null; throw e; });
+  return tessLoading;
+}
+async function ocrFree(crop){
+  const w = await getTess();
+  const src = crop.canvas, c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  const x = c.getContext('2d'); x.drawImage(src, 0, 0);
+  const img = x.getImageData(0, 0, c.width, c.height), d = img.data;
+  for (let i=0; i<d.length; i+=4) { const v = Math.max(d[i], d[i+1], d[i+2]) > S.bright ? 0 : 255; d[i] = d[i+1] = d[i+2] = v; d[i+3] = 255; }
+  x.putImageData(img, 0, 0);
+  const t0 = performance.now();
+  const {data: {text}} = await w.recognize(c);
+  const ms = Math.round(performance.now() - t0);
+  return parseText(text).map(l => ({...l, gender: 'unknown', tone: '', ms}));
+}
+function parseText(raw){
+  const out = []; let cur = null;
+  for (let ln of raw.split(/\n+/)) {
+    ln = ln.trim(); if (!ln) continue;
+    const letters = (ln.match(/[A-Za-zА-Яа-яЁё]/g) || []).length;
+    if (letters < 2 || letters / ln.length < 0.5) continue;
+    const m = ln.match(/^[-–—\s]*([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’.\- ]{0,28}?)\s*[:：;]\s*(.+)$/);
+    if (m) { cur = {speaker: m[1].trim(), text: m[2]}; out.push(cur); }
+    else if (cur) cur.text += ' ' + ln;
+    else { cur = {speaker: '', text: ln}; out.push(cur); }
+  }
+  return out.map(o => ({...o, text: o.text.replace(/\s+/g, ' ').trim()})).filter(o => o.text.length > 1);
+}
+
+/* ---------------- line handling ---------------- */
+const recent = []; // {text, t}
+let lastSpeaker = null, lastSpeakerAt = 0;
+
+function handleLine(ln, t){
+  const text = String(ln.text || '').replace(/\s+/g, ' ').trim();
+  if (text.length < 2) return;
+  const now = Date.now();
+  while (recent.length && now - recent[0].t > 20000) recent.shift();
+  if (recent.some(r => similarity(r.text, text) > 0.8)) return;
+  recent.push({text, t: now});
+
+  let speaker = String(ln.speaker || '').replace(/[:：]+$/, '').trim();
+  let member = null;
+  if (speaker) {
+    member = findMember(speaker);
+    if (!member) {
+      const g = ln.gender === 'female' || ln.gender === 'male' ? ln.gender : guessGender(speaker);
+      const pretty = speaker.length > 2 && speaker === speaker.toUpperCase() ? speaker.charAt(0) + speaker.slice(1).toLowerCase() : speaker;
+      member = {id: uid(), names: pretty, gender: g, voice: pickVoice(g), note: ''};
+      cast.push(member); saveCast(); renderCast();
+      log('sys', `Новый персонаж: ${pretty} (${g === 'female' ? 'ж' : 'м'}, голос ${member.voice})`);
+    }
+  } else if (S.useLast && lastSpeaker && now - lastSpeakerAt < 8000) {
+    member = lastSpeaker;
+  } else {
+    const g = ln.gender === 'female' ? 'female' : 'male';
+    member = {names: 'Без имени', gender: g, voice: g === 'female' ? 'shimmer' : 'alloy', note: ''};
+  }
+  if (member.id) { lastSpeaker = member; lastSpeakerAt = now; }
+  log('line', text, displayName(member), (ln.ms ? `распознано за ${ln.ms} мс` : '') + (ln.tone ? ` · ${ln.tone}` : ''));
+  enqueue({member, text, tone: ln.tone || '', t});
+}
+
+/* ---------------- speech ---------------- */
+const queue = [];
+let playing = false, currentAudio = null;
+
+function enqueue(item){
+  if (ttsMode() === 'openai') { item.audioP = synthOpenAI(item); item.audioP.catch(() => {}); }
+  queue.push(item); updStats(); pump();
+}
+
+function buildInstructions(m, tone){
+  return [
+    'Озвучивай на русском языке как профессиональный актёр дубляжа видеоигры.',
+    `Персонаж: ${displayName(m)}, ${m.gender === 'female' ? 'женщина' : 'мужчина'}.`,
+    m.note ? `Характер голоса: ${m.note}.` : '',
+    tone ? `Интонация в этой реплике: ${tone}.` : '',
+    'Говори живо и естественно, без пауз в начале, в темпе разговора.'
+  ].filter(Boolean).join(' ');
+}
+
+async function synthOpenAI(item){
+  const m = item.member;
+  const body = {model: S.ttsModel, voice: m.voice || 'alloy', input: item.text, response_format: 'mp3'};
+  if (!/^tts-1/.test(S.ttsModel)) body.instructions = buildInstructions(m, item.tone);
+  let r = await api('/audio/speech', body);
+  if (!r.ok && r.status === 400 && body.voice !== 'alloy') { body.voice = 'alloy'; r = await api('/audio/speech', body); }
+  if (!r.ok) throw await apiError(r);
+  stats.cost += item.text.length / 14 * 0.00025; updStats();
+  return URL.createObjectURL(await r.blob());
+}
+
+function playUrl(url, rate){
+  return new Promise(res => {
+    const a = new Audio(url); currentAudio = a;
+    a.playbackRate = rate; a.preservesPitch = true; a.volume = S.volume;
+    const done = () => { if (currentAudio === a) currentAudio = null; URL.revokeObjectURL(url); res(); };
+    a.onended = done; a.onerror = done; a.onpause = () => { if (a.ended || a.currentTime === 0 || a.dataset.stopped) done(); };
+    a.play().catch(done);
+  });
+}
+
+/* system voices */
+let sysVoices = [];
+function loadSysVoices(){ if (window.speechSynthesis) sysVoices = speechSynthesis.getVoices().filter(v => /^ru/i.test(v.lang)); }
+if (window.speechSynthesis) { loadSysVoices(); speechSynthesis.onvoiceschanged = loadSysVoices; }
+const FEM_V = /milena|katya|alena|irina|anna|elena|svetlana|daria|google|female|жен/i;
+const MALE_V = /yuri|dmitr|pavel|maxim|ivan|male|муж/i;
+function sysVoiceFor(m){
+  const same = cast.filter(c => c.gender === m.gender);
+  const idx = Math.max(0, same.indexOf(m));
+  let pool = sysVoices.filter(v => m.gender === 'female' ? FEM_V.test(v.name) && !/male/i.test(v.name.replace(/female/i,'')) : MALE_V.test(v.name));
+  let pitchBase = 1;
+  if (!pool.length) { pool = sysVoices; pitchBase = m.gender === 'female' ? 1.2 : 0.7; }
+  const PITCH = [0, -0.12, 0.12, -0.22, 0.22];
+  return {voice: pool.length ? pool[idx % pool.length] : null, pitch: Math.min(2, Math.max(0.1, pitchBase + PITCH[Math.floor(idx / Math.max(1, pool.length)) % PITCH.length]))};
+}
+function speakSystem(item, rate){
+  return new Promise(res => {
+    if (!window.speechSynthesis) return res();
+    const u = new SpeechSynthesisUtterance(item.text);
+    u.lang = 'ru-RU';
+    const {voice, pitch} = sysVoiceFor(item.member);
+    if (voice) u.voice = voice;
+    u.pitch = pitch; u.rate = rate; u.volume = S.volume;
+    u.onend = u.onerror = () => res();
+    speechSynthesis.speak(u);
+  });
+}
+
+async function pump(){
+  if (playing) return;
+  const item = queue.shift();
+  updStats();
+  if (!item) return;
+  playing = true; updStats();
+  try {
+    const rate = Math.min(1.7, (S.rate || 1) * (1 + 0.18 * queue.length));
+    const tooOld = !item.test && Date.now() - item.t > (S.maxLag || 10) * 1000 && queue.length > 0;
+    if (ttsMode() === 'openai') {
+      const url = await item.audioP;
+      if (tooOld) { URL.revokeObjectURL(url); log('sys', 'Пропущена отставшая реплика'); }
+      else await playUrl(url, rate);
+    } else {
+      if (tooOld) log('sys', 'Пропущена отставшая реплика');
+      else await speakSystem(item, rate);
+    }
+  } catch (e) {
+    log('err', 'Озвучка: ' + e.message);
+  } finally {
+    playing = false; updStats(); pump();
+  }
+}
+
+$('#btnSkip').onclick = () => {
+  queue.length = 0;
+  if (currentAudio) { currentAudio.dataset.stopped = '1'; currentAudio.pause(); }
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  updStats();
+};
+
+/* ---------------- controls ---------------- */
+function setDubbing(on){
+  dubbing = on;
+  const b = $('#btnDub');
+  b.textContent = 'Дубляж: ' + (on ? 'вкл' : 'выкл');
+  b.classList.toggle('on', on);
+  resetDetector();
+  renderPreview();
+}
+$('#btnDub').onclick = () => {
+  if (SHOWCASE) {
+    if (!sourceIsDemo) { log('err', 'В демонстрации работает только «Демо».'); return; }
+    setDubbing(!dubbing); return;
+  }
+  if (!dubbing && S.ocr === 'gpt' && !S.apiKey) { log('err', 'Нужен OpenAI API-ключ — или выберите «Бесплатно, без API» в распознавании и «Голоса системы»'); return; }
+  if (!dubbing && S.ocr === 'free') getTess().catch(e => log('err', 'Tesseract: ' + e.message));
+  setDubbing(!dubbing);
+};
+$('#btnForce').onclick = () => { forceNext = true; };
+$('#btnTestKey').onclick = () => enqueue({member: cast[0] || {names: 'Тест', gender: 'male', voice: 'alloy', note: ''}, text: 'Проверка связи. Дубляж работает, можно играть.', tone: 'бодро', t: Date.now(), test: true});
+
+window.addEventListener('keydown', e => {
+  if (e.target.matches('input,select,textarea')) return;
+  if (e.code === 'Space' && !$('#btnDub').disabled) { e.preventDefault(); $('#btnDub').click(); }
+  if (e.code === 'Escape') $('#btnSkip').click();
+  const arrows = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
+  if (arrows[e.code]) {
+    e.preventDefault();
+    const step = e.altKey ? 0.002 : 0.01, [ax, ay] = arrows[e.code];
+    nudgeRegion(ax * step, ay * step, e.shiftKey);
+  }
+});
+
+updRegionInfo();
+renderPreview();
+updStats();
+})();
+</script>
+</body>
+</html>
