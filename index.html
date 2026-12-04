@@ -64,6 +64,7 @@
   <button id="btnDub" disabled>Дубляж: выкл</button>
   <button id="btnForce" disabled title="Прочитать область прямо сейчас">Прочитать сейчас</button>
   <button id="btnSkip" title="Остановить текущую реплику и очистить очередь">Стоп звук</button>
+  <button id="btnRec" title="Записать 3 минуты работы в файл для разбора проблем">⏺ Записать тест</button>
   <span class="pill">Распознано: <b id="stOcr">0</b></span>
   <span class="pill">Очередь: <b id="stQueue">0</b></span>
   <span class="pill" title="Сколько прошло от появления субтитра до начала озвучки">Задержка: <b id="stLag">—</b> <span id="stLagParts" style="opacity:.75"></span></span>
@@ -781,6 +782,11 @@ function analyze(frame, fw, fh){
     if (Math.max(d[i], d[i+1], d[i+2]) > thr) { mask[j] = 1; cnt++; }
   }
   const ratio = cnt / n;
+  if (REC.on) recFrame(frame, fw, fh, sx, sy, sw, sh, {
+    ratio: +ratio.toFixed(4),
+    dPrev: prevMask ? +maskDiff(mask, prevMask, cnt, prevCnt).toFixed(2) : null,
+    dSent: lastSent ? +maskDiff(mask, lastSent.mask, cnt, lastSent.cnt).toFixed(2) : null,
+  });
   $('#meter').style.width = Math.min(100, ratio * 400) + '%';
   const now = performance.now();
 
@@ -813,7 +819,9 @@ function makeCrop(frame, sx, sy, sw, sh){
   c.width = Math.max(1, Math.round(sw*scale)); c.height = Math.max(1, Math.round(sh*scale));
   c.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
   const cv = $('#crop'); cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
-  return {canvas: c, t: Date.now()};
+  const crop = {canvas: c, t: Date.now(), id: ++cropId};
+  if (REC.on) recEvent('crop', {id: crop.id, img: c.toDataURL('image/jpeg', 0.8)});
+  return crop;
 }
 
 /* ---------------- OCR ---------------- */
@@ -822,7 +830,11 @@ function makeCrop(frame, sx, sy, sw, sh){
 const OCR_PARALLEL = 3;
 let ocrSeq = 0, ocrNext = 0, ocrInFlight = 0, pendingCrop = null;
 const ocrDone = new Map();
-function requestOCR(crop){ if (ocrInFlight >= OCR_PARALLEL) { pendingCrop = crop; return; } runOCR(crop, ocrSeq++); }
+let cropId = 0;
+function requestOCR(crop){
+  if (ocrInFlight >= OCR_PARALLEL) { if (pendingCrop) recEvent('crop-dropped', {id: pendingCrop.id}); pendingCrop = crop; return; }
+  runOCR(crop, ocrSeq++);
+}
 async function runOCR(crop, seq){
   ocrInFlight++;
   let lines = [];
@@ -830,14 +842,16 @@ async function runOCR(crop, seq){
     lines = (SHOWCASE && sourceIsDemo) ? (demoLine ? [{...demoLine, gender: 'unknown', tone: '', ms: 0}] : [])
       : S.ocr === 'gpt' ? await ocrGPT(crop) : await ocrFree(crop);
     stats.ocr++;
+    recEvent('ocr', {id: crop.id, ms: lines[0]?.ms ?? null, raw: crop.raw ?? null, lines: lines.map(l => ({speaker: l.speaker, text: l.text}))});
   } catch (e) {
+    recEvent('ocr-error', {id: crop.id, msg: e.message});
     log('err', 'Распознавание: ' + (/failed to fetch/i.test(e.message) ? 'OpenAI не ответил. Нажмите «Проверить ключ» в настройках' : e.message));
   } finally {
     ocrInFlight--;
-    ocrDone.set(seq, {lines, t: crop.t});
+    ocrDone.set(seq, {lines, t: crop.t, id: crop.id});
     while (ocrDone.has(ocrNext)) {
       const r = ocrDone.get(ocrNext); ocrDone.delete(ocrNext); ocrNext++;
-      for (const ln of r.lines) handleLine(ln, r.t);
+      for (const ln of r.lines) { ln.cropId = r.id; handleLine(ln, r.t); }
     }
     updStats();
     if (pendingCrop && ocrInFlight < OCR_PARALLEL) { const c = pendingCrop; pendingCrop = null; runOCR(c, ocrSeq++); }
@@ -889,6 +903,7 @@ async function ocrGPT(crop){
   const u = j.usage || {};
   stats.cost += (u.prompt_tokens || 0) * 0.4e-6 + (u.completion_tokens || 0) * 1.6e-6;
   const raw = j.choices?.[0]?.message?.content || '{}';
+  crop.raw = raw;
   let parsed;
   try { parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch { parsed = {lines: []}; }
   const lines = Array.isArray(parsed.lines) ? parsed.lines : [];
@@ -923,6 +938,7 @@ async function ocrFree(crop){
   x.putImageData(img, 0, 0);
   const t0 = performance.now();
   const {data: {text}} = await w.recognize(c);
+  crop.raw = text;
   const ms = Math.round(performance.now() - t0);
   return parseText(text).map(l => ({...l, gender: 'unknown', tone: '', ms}));
 }
@@ -946,10 +962,11 @@ let lastSpeaker = null, lastSpeakerAt = 0;
 
 function handleLine(ln, t){
   const text = String(ln.text || '').replace(/\s+/g, ' ').trim();
-  if (text.length < 2) return;
+  if (text.length < 2) { recEvent('line', {cropId: ln.cropId, text, decision: 'empty'}); return; }
   const now = Date.now();
   while (recent.length && now - recent[0].t > 20000) recent.shift();
-  if (recent.some(r => similarity(r.text, text) > 0.8)) return;
+  if (recent.some(r => similarity(r.text, text) > 0.8)) { recEvent('line', {cropId: ln.cropId, text, decision: 'repeat'}); return; }
+  recEvent('line', {cropId: ln.cropId, speaker: ln.speaker || '', text, decision: 'speak'});
   recent.push({text, t: now});
 
   let speaker = String(ln.speaker || '').replace(/[:：]+$/, '').trim();
@@ -973,6 +990,69 @@ function handleLine(ln, t){
   log('line', text, displayName(member), (ln.ms ? `распознано за ${ln.ms} мс` : '') + (ln.tone ? ` · ${ln.tone}` : ''));
   enqueue({member, text, tone: ln.tone || '', t, ocrMs: ln.ms || 0});
 }
+
+/* ---------------- test recorder ---------------- */
+// Records what the page sees and decides, for later analysis. Never stores the API key.
+const REC_MAX_MS = 3 * 60 * 1000;
+const REC = {on: false, t0: 0, wall: 0, frames: [], events: [], lastFrame: 0, lastFull: 0, timer: 0};
+function recNow(){ return Math.round(performance.now() - REC.t0); }
+function recEvent(type, data){ if (REC.on) REC.events.push({t: recNow(), type, ...data}); }
+function recFrame(frame, fw, fh, sx, sy, sw, sh, stats){
+  const now = performance.now();
+  if (now - REC.lastFrame < 240) return;
+  REC.lastFrame = now;
+  const c = document.createElement('canvas');
+  const sc = Math.min(1, 480 / sw);
+  c.width = Math.max(1, Math.round(sw * sc)); c.height = Math.max(1, Math.round(sh * sc));
+  c.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const f = {t: recNow(), img: c.toDataURL('image/jpeg', 0.6), ...stats};
+  if (now - REC.lastFull > 2000) { // whole view now and then, to see framing / glare
+    REC.lastFull = now;
+    const g = document.createElement('canvas'), gs = Math.min(1, 640 / fw);
+    g.width = Math.round(fw * gs); g.height = Math.round(fh * gs);
+    g.getContext('2d').drawImage(frame, 0, 0, g.width, g.height);
+    f.full = g.toDataURL('image/jpeg', 0.6);
+  }
+  REC.frames.push(f);
+}
+function recPlay(item, rate){
+  if (!REC.on) return;
+  recEvent('play', {text: item.text, who: displayName(item.member), voice: item.member.voice, lagMs: Date.now() - item.t, ocrMs: item.ocrMs || 0, ttsMs: item.ttsMs || 0, rate: +rate.toFixed(2), queue: queue.length});
+}
+function recStart(){
+  if (!track) { log('err', 'Сначала включите камеру или выберите окно, потом запускайте тест'); return; }
+  Object.assign(REC, {on: true, t0: performance.now(), wall: Date.now(), frames: [], events: [], lastFrame: 0, lastFull: 0});
+  if (!dubbing) $('#btnDub').click();
+  log('sys', 'Тест записывается (до 3 минут). Играйте как обычно, затем нажмите «Остановить тест»');
+  const b = $('#btnRec'); b.classList.add('on');
+  REC.timer = setInterval(() => {
+    const left = Math.max(0, REC_MAX_MS - recNow());
+    b.textContent = `⏹ Остановить тест ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
+    if (left <= 0) recStop();
+  }, 500);
+}
+function recStop(){
+  if (!REC.on) return;
+  REC.on = false; clearInterval(REC.timer);
+  const b = $('#btnRec'); b.classList.remove('on'); b.textContent = '⏺ Записать тест';
+  const settings = {...S}; settings.apiKey = S.apiKey ? '(есть)' : '(нет)';
+  const data = {
+    kind: 'gta-dub-test', version: 1, started: new Date(REC.wall).toISOString(), durationMs: recNow(),
+    source: sourceKind, camera: track ? track.getSettings() : null, settings,
+    cast: cast.map(m => ({names: m.names, gender: m.gender, voice: m.voice})),
+    userAgent: navigator.userAgent, events: REC.events, frames: REC.frames,
+  };
+  const blob = new Blob([JSON.stringify(data)], {type: 'application/json'});
+  const d = new Date(REC.wall), p2 = n => String(n).padStart(2, '0');
+  const name = `gta-dub-test-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.json`;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  const plays = REC.events.filter(e => e.type === 'play');
+  const avg = plays.length ? (plays.reduce((x, e) => x + e.lagMs, 0) / plays.length / 1000).toFixed(1) : '—';
+  log('sys', `Тест сохранён в файл ${name} (${(blob.size / 1048576).toFixed(1)} МБ): ${REC.frames.length} кадров, ${plays.length} озвученных реплик, средняя задержка ${avg} с. Отправьте этот файл.`);
+  REC.frames = []; REC.events = [];
+}
+$('#btnRec').onclick = () => REC.on ? recStop() : recStart();
 
 /* ---------------- speed presets ---------------- */
 const SPEEDS = {
@@ -1015,7 +1095,10 @@ let playing = false, currentAudio = null;
 
 function enqueue(item){
   if (ttsMode() === 'openai') { item.audioP = synthOpenAI(item); item.audioP.catch(() => {}); }
-  queue.push(item); updStats(); pump();
+  queue.push(item); updStats();
+  // a new line arrived while one is still speaking: speed the current one up right away
+  if (currentAudio && !currentAudio.paused) currentAudio.playbackRate = Math.max(currentAudio.playbackRate, liveRate());
+  pump();
 }
 
 function buildInstructions(m, tone){
@@ -1116,6 +1199,15 @@ function speakSystem(item, rate){
   });
 }
 
+// the more lines are waiting, the faster we speak, so the dub does not drift behind the game
+function liveRate(item){
+  const byQueue = 1 + 0.25 * queue.length;
+  // how far behind the game this line already is; ~1.5 s is the normal recognise+voice time
+  const lag = item && !item.test ? (Date.now() - item.t) / 1000 : 0;
+  const byLag = 1 + Math.max(0, lag - 1.5) / 3;
+  return Math.min(1.8, (S.rate || 1) * Math.max(byQueue, byLag));
+}
+
 function showLag(item){
   if (item.test) return;
   const sec = ms => (ms / 1000).toFixed(1);
@@ -1131,17 +1223,18 @@ async function pump(){
   if (!item) return;
   playing = true; updStats();
   try {
-    const rate = Math.min(1.7, (S.rate || 1) * (1 + 0.18 * queue.length));
+    const rate = liveRate(item);
     const tooOld = !item.test && Date.now() - item.t > (S.maxLag || 10) * 1000 && queue.length > 0;
     if (ttsMode() === 'openai') {
       const resp = await item.audioP;
-      if (tooOld) { try { resp.body?.cancel(); } catch {} log('sys', 'Пропущена отставшая реплика'); }
-      else { showLag(item); await playResponse(resp, rate); }
+      if (tooOld) { try { resp.body?.cancel(); } catch {} log('sys', 'Пропущена отставшая реплика'); recEvent('skip-old', {text: item.text}); }
+      else { showLag(item); recPlay(item, rate); await playResponse(resp, rate); recEvent('play-end', {text: item.text}); }
     } else {
-      if (tooOld) log('sys', 'Пропущена отставшая реплика');
-      else { showLag(item); await speakSystem(item, rate); }
+      if (tooOld) { log('sys', 'Пропущена отставшая реплика'); recEvent('skip-old', {text: item.text}); }
+      else { showLag(item); recPlay(item, rate); await speakSystem(item, rate); recEvent('play-end', {text: item.text}); }
     }
   } catch (e) {
+    recEvent('tts-error', {text: item.text, msg: e.message});
     log('err', 'Озвучка: ' + (/failed to fetch/i.test(e.message) ? 'OpenAI не ответил. Нажмите «Проверить ключ» в настройках' : e.message));
   } finally {
     playing = false; updStats(); pump();
