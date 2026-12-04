@@ -301,12 +301,19 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':
 function findMember(speaker){
   const n = norm(speaker); if (!n) return null;
   for (const m of cast) if (aliases(m).includes(n)) return m;
-  const w = n.split(' ')[0];
-  for (const m of cast) if (aliases(m).some(a => a === w || a.split(' ')[0] === w)) return m;
-  // tolerate OCR typos (Джейсон → Джеисон / зйсон)
+  // multi-word labels ("Местные жительницы", "Сотрудник полиции") must match exactly:
+  // "Местные жители" and "Местные жительницы" are different people of different gender
+  if (n.includes(' ')) {
+    const w = n.split(' ')[0];
+    for (const m of cast) if (aliases(m).some(a => !a.includes(' ') && a === w && !GENERIC_RX.test(n))) return m; // "Джейсон Дюваль" -> Джейсон
+    return null;
+  }
+  for (const m of cast) if (aliases(m).some(a => a.split(' ')[0] === n)) return m;
+  // tolerate OCR typos in a single name (Джейсон → Джеисон / зйсон)
   if (n.length >= 4) {
     let best = null, bestS = 0;
     for (const m of cast) for (const a of aliases(m)) {
+      if (a.includes(' ')) continue;
       const s = similarity(a, n);
       if (s > bestS) { bestS = s; best = m; }
     }
@@ -323,7 +330,11 @@ const FEM_NAMES = new Set(('lucia люсия лусия лючия amanda ама
   'mom мама mother мать woman женщина girl девушка lady леди ms миссис mrs мисс grandma бабушка wife жена sister сестра').split(' '));
 const MALE_A = new Set('никита илья лука кузьма фома саша миша гоша вова дима коля толя паша папа дядя joshua luca nikita elijah ezra noah andrea'.split(' '));
 
+// generic speaker captions used by the game for passers-by, staff, police...
+const GENERIC_RX = /(местн|жител|прохож|сотрудни|полицейск|охранни|продав|водител|бандит|незнаком|мужчина|женщина|парень|девушка|голос)/;
+const FEMALE_LABEL_RX = /(ниц[аы](\s|$)|женщин|девушк|девочк|дама(\s|$)|дамы|бабушк|тетк|тетя|леди|мисс|прохожая|незнакомка|сотрудница|продавщиц)/; // \b does not work with Cyrillic
 function guessGender(name){
+  if (FEMALE_LABEL_RX.test(norm(name))) return 'female';
   const w = norm(name).split(' ')[0];
   if (!w) return 'male';
   if (FEM_NAMES.has(w)) return 'female';
@@ -350,8 +361,10 @@ function similarity(a, b){
 
 function pickVoice(gender){
   const pool = gender === 'female' ? FEMALE_POOL : MALE_POOL;
-  const used = cast.map(c => c.voice);
-  return pool.find(v => !used.includes(v)) || pool[cast.filter(c => c.gender === gender).length % pool.length];
+  // the least used voice of the right gender; recently heard speakers count double,
+  // so people talking to each other right now do not share a voice
+  const use = v => cast.reduce((n, c) => n + (c.voice === v ? (c === lastSpeaker ? 3 : 1) : 0), 0);
+  return pool.reduce((best, v) => use(v) < use(best) ? v : best, pool[0]);
 }
 
 function colorFor(name){
@@ -767,45 +780,67 @@ let prevMask = null, prevCnt = 0, lastSent = null, unstableSince = 0, lastSendAt
 function resetDetector(){ prevMask = null; lastSent = null; unstableSince = 0; }
 function maskDiff(a, b, ca, cb){ let d = 0; for (let i=0;i<a.length;i++) d += a[i] ^ b[i]; return d / Math.max(ca, cb, 1); }
 
+// Text = bright strokes that stand out from what is right around them (white letters on the
+// dark subtitle box). A plain brightness threshold fails on sunny scenes: the whole zone is bright.
+function textMask(d, W, H, lo, C = 40, r = 3){
+  const n = W * H, g = new Uint8Array(n);
+  for (let i = 0, j = 0; j < n; i += 4, j++) g[j] = Math.max(d[i], d[i + 1], d[i + 2]);
+  const W1 = W + 1, I = new Uint32Array(W1 * (H + 1)); // integral image for fast box means
+  for (let y = 1; y <= H; y++) {
+    let row = 0;
+    for (let x = 1; x <= W; x++) { row += g[(y - 1) * W + x - 1]; I[y * W1 + x] = I[(y - 1) * W1 + x] + row; }
+  }
+  const mask = new Uint8Array(n); let cnt = 0;
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+    for (let x = 0; x < W; x++) {
+      const v = g[y * W + x];
+      if (v < lo) continue;
+      const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
+      const mean = (I[y1 * W1 + x1] - I[y0 * W1 + x1] - I[y1 * W1 + x0] + I[y0 * W1 + x0]) / ((y1 - y0) * (x1 - x0));
+      if (v - mean >= C) { mask[y * W + x] = 1; cnt++; }
+    }
+  }
+  return {mask, cnt};
+}
+
 function analyze(frame, fw, fh){
   const R = S.region;
   const sx = R.x*fw, sy = R.y*fh, sw = R.w*fw, sh = R.h*fh;
   if (sw < 8 || sh < 4) return;
   const cam = sourceKind === 'camera';
-  const SW = Math.round(Math.min(sw, cam ? 360 : 200)), SH = Math.max(6, Math.round(SW * sh / sw));
+  const SW = Math.round(Math.min(sw, 480)), SH = Math.max(6, Math.round(SW * sh / sw));
   if (sig.width !== SW || sig.height !== SH) { sig.width = SW; sig.height = SH; }
   sctx.drawImage(frame, sx, sy, sw, sh, 0, 0, SW, SH);
-  const d = sctx.getImageData(0, 0, SW, SH).data, n = SW*SH;
-  const mask = new Uint8Array(n); let cnt = 0;
-  const thr = S.bright;
-  for (let i=0, j=0; j<n; i+=4, j++) {
-    if (Math.max(d[i], d[i+1], d[i+2]) > thr) { mask[j] = 1; cnt++; }
-  }
+  const n = SW * SH;
+  const {mask, cnt} = textMask(sctx.getImageData(0, 0, SW, SH).data, SW, SH, clamp(S.bright - 35, 100, 210));
   const ratio = cnt / n;
   if (REC.on) recFrame(frame, fw, fh, sx, sy, sw, sh, {
     ratio: +ratio.toFixed(4),
     dPrev: prevMask ? +maskDiff(mask, prevMask, cnt, prevCnt).toFixed(2) : null,
     dSent: lastSent ? +maskDiff(mask, lastSent.mask, cnt, lastSent.cnt).toFixed(2) : null,
   });
-  $('#meter').style.width = Math.min(100, ratio * 400) + '%';
+  $('#meter').style.width = Math.min(100, ratio * 2500) + '%';
   const now = performance.now();
 
   if (forceNext) {
     forceNext = false; lastSent = {mask, cnt}; lastSendAt = now;
     requestOCR(makeCrop(frame, sx, sy, sw, sh)); return;
   }
-  if (ratio < (cam ? 0.002 : 0.003)) { prevMask = null; lastSent = null; unstableSince = 0; setState('Субтитров нет — жду', 'var(--muted)'); return; }
+  if (ratio < 0.004) { prevMask = null; lastSent = null; unstableSince = 0; setState('Субтитров нет — жду', 'var(--muted)'); return; }
 
   const dPrev = prevMask ? maskDiff(mask, prevMask, cnt, prevCnt) : 1;
   prevMask = mask; prevCnt = cnt;
   // wait for one steady frame (a subtitle swap can be caught mid-change), but never longer than ~0.6 s:
   // camera noise can keep the picture "moving" forever
-  if (dPrev > (cam ? 0.5 : 0.25)) {
+  if (dPrev > 0.45) {
     if (!unstableSince) unstableSince = now;
     if (now - unstableSince < 600) { setState('Текст меняется…', 'var(--blue)'); return; }
   } else unstableSince = 0;
 
-  if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < (cam ? 0.45 : 0.3)) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
+  // same text as last read: skip, but re-read about once a second anyway, so a subtitle that
+  // changed in a way the detector could not see is never lost (repeats are filtered out later)
+  if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < 0.45 && now - lastSendAt < 1200) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
   if (now - lastSendAt < 350) return;
   lastSent = {mask, cnt}; lastSendAt = now; unstableSince = 0;
   setState('Распознаю…', 'var(--accent)');
@@ -881,7 +916,8 @@ async function ocrGPT(crop){
       ? 'Верни строго JSON: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика","tone":"интонация 2-5 словами"}]}.'
       : 'Верни строго JSON без лишних полей: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика"}]}.',
     'Если субтитров нет или текст нечитаем — {"lines":[]}. Ничего не придумывай, не добавляй текст, которого нет. Игнорируй элементы интерфейса, подсказки управления, деньги, карту.',
-    'gender определи по имени и по знанию персонажей GTA. Известные персонажи: ' + (known || 'нет') + '.',
+    'gender определи по имени и по знанию персонажей GTA. Подписи вроде «Местные жительницы», «Прохожая», «Сотрудница» — female; «Местные жители», «Местный житель», «Сотрудник» — male. Известные персонажи: ' + (known || 'нет') + '.',
+    'Пометки в квадратных скобках вроде [По-испански] в text не включай.',
     S.translate ? 'Поле text всегда на русском: если субтитры на другом языке — переведи живо и естественно, как в хорошем дубляже, сохранив мат и сленг по смыслу. speaker оставь как на экране.'
                 : 'Поле text — дословно как на экране.',
   ].join('\n');
@@ -961,7 +997,8 @@ const recent = []; // {text, t}
 let lastSpeaker = null, lastSpeakerAt = 0;
 
 function handleLine(ln, t){
-  const text = String(ln.text || '').replace(/\s+/g, ' ').trim();
+  // stage notes like "[По-испански]" or "(смеётся)" are not spoken
+  const text = String(ln.text || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   if (text.length < 2) { recEvent('line', {cropId: ln.cropId, text, decision: 'empty'}); return; }
   const now = Date.now();
   while (recent.length && now - recent[0].t > 20000) recent.shift();
