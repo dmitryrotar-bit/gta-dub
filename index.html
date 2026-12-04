@@ -57,7 +57,8 @@
 <body>
 <header>
   <h1>GTA <span>Дубляж</span></h1>
-  <button id="btnCapture" class="primary">Выбрать окно PS Remote Play</button>
+  <button id="btnCamera" class="primary" title="Ноутбук стоит перед телевизором и снимает его камерой">Камера на телевизор</button>
+  <button id="btnCapture">Окно PS Remote Play</button>
   <button id="btnDemo" title="Тестовые субтитры без игры">Демо</button>
   <button id="btnDub" disabled>Дубляж: выкл</button>
   <button id="btnForce" disabled title="Прочитать область прямо сейчас">Прочитать сейчас</button>
@@ -83,6 +84,23 @@
         <button id="btnRegionFull" title="Широкая область по низу экрана">Весь низ экрана</button>
         <span class="pill" id="regionInfo"></span>
       </div>
+      <div id="camPanel" hidden style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#12151a">
+        <div class="row" style="margin-top:0">
+          <b style="font-size:13px">Камера</b>
+          <select id="camSelect" style="width:auto;flex:1;min-width:160px"></select>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" data-k="camMirror"> Отзеркалить</label>
+          <label><input type="checkbox" data-k="camRot"> Перевернуть 180°</label>
+          <button id="btnCamReset">Сбросить вид</button>
+        </div>
+        <div class="grid2">
+          <label>Приближение</label><input type="range" data-k="camZoom" min="1" max="5" step="0.05">
+          <label>Сдвиг ← →</label><input type="range" data-k="camX" min="0" max="1" step="0.005">
+          <label>Сдвиг ↑ ↓</label><input type="range" data-k="camY" min="0" max="1" step="0.005">
+        </div>
+        <div class="hint">Сначала приблизьте и сдвиньте картинку, чтобы экран телевизора занял превью, потом обведите рамкой субтитры. Колёсико мыши над превью тоже приближает. Если текст задом наперёд, включите «Отзеркалить». Лучше выключить свет за спиной, чтобы на экране не было бликов, и поставить ноутбук неподвижно.</div>
+      </div>
       <div class="row" style="margin-top:10px">
         <span id="state" style="color:var(--muted)">Источник не выбран</span>
         <div class="meter" title="Сколько «светлых» пикселей текста в области"><i id="meter"></i></div>
@@ -102,7 +120,12 @@
       <h2>Настройки</h2>
       <div class="grid2">
         <label>OpenAI API-ключ</label>
-        <input type="password" data-k="apiKey" placeholder="sk-..." autocomplete="off">
+        <div class="row" style="margin:0;flex-wrap:nowrap">
+          <input type="password" data-k="apiKey" placeholder="sk-..." autocomplete="off">
+          <button id="btnCheckKey" style="white-space:nowrap">Проверить ключ</button>
+        </div>
+        <span></span>
+        <div id="keyStatus" style="font-size:13px;margin-top:-4px"></div>
 
         <label>Распознавание</label>
         <select data-k="ocr">
@@ -174,6 +197,7 @@
           <li>«Выбрать окно PS Remote Play» → вкладка «Окно» → выберите PS Remote Play. Если macOS спросит доступ к записи экрана — разрешите Chrome и перезапустите его.</li>
           <li>Протяните рамку по зоне субтитров на превью, нажмите «Дубляж: вкл».</li>
           <li>Если окно приходит чёрным — выберите вместо окна «Весь экран».</li>
+          <li><b>Если стрим через Remote Play тормозит:</b> поставьте ноутбук перед телевизором, нажмите «Камера на телевизор», приблизьте экран ползунками, обведите субтитры. Remote Play тогда не нужен вообще.</li>
         </ol>
         <div class="hint">Примерная цена с GPT: распознавание ~$0.0003 за реплику + голос ~$0.015 за минуту речи. Час игры обычно $0.5–1.5.</div>
       </details>
@@ -197,7 +221,8 @@ const store = {
 const DEF = {
   apiKey:'', ocr:'gpt', tts:'openai', vision:'gpt-4.1-mini', ttsModel:'gpt-4o-mini-tts',
   translate:true, useLast:true, interval:400, bright:185, rate:1, volume:1, maxLag:10,
-  region:{x:.12, y:.76, w:.76, h:.2}
+  region:{x:.12, y:.76, w:.76, h:.2},
+  camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
 };
 const S = Object.assign({}, DEF, store.get(LS_S) || {});
 const saveS = () => store.set(LS_S, S);
@@ -206,7 +231,7 @@ const saveS = () => store.set(LS_S, S);
 // run as a showcase — demo scene, simulated recognition, system voices.
 const SHOWCASE = (() => { try { return window.self !== window.top; } catch { return true; } })();
 const ttsMode = () => SHOWCASE ? 'browser' : S.tts;
-let sourceIsDemo = false, demoLine = null;
+let sourceIsDemo = false, sourceKind = '', demoLine = null;
 if (SHOWCASE) document.getElementById('showcase').hidden = false;
 
 const VOICES = ['alloy','ash','ballad','coral','echo','fable','nova','onyx','sage','shimmer','verse','marin','cedar'];
@@ -328,6 +353,8 @@ document.querySelectorAll('[data-k]').forEach(el => {
     S[k] = el.type === 'checkbox' ? el.checked : (el.type === 'number' || el.type === 'range') ? Number(el.value) : el.value.trim();
     saveS();
     if (k === 'interval') restartTicker();
+    if (k === 'apiKey') setKeyStatus('', '');
+    if (k.startsWith('cam')) resetDetector();
     if (k === 'ocr' && S.ocr === 'free') getTess().catch(e => log('err', 'Tesseract: ' + e.message));
   });
 });
@@ -391,6 +418,8 @@ async function useStream(s, label){
   stopCapture();
   stream = s; track = s.getVideoTracks()[0];
   sourceIsDemo = label === 'демо';
+  sourceKind = sourceIsDemo ? 'demo' : label === 'камера' ? 'camera' : 'screen';
+  $('#camPanel').hidden = sourceKind !== 'camera';
   video.srcObject = s;
   try { await video.play(); } catch {}
   imageCapture = (window.ImageCapture && track) ? new ImageCapture(track) : null;
@@ -404,6 +433,7 @@ function stopCapture(){
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (demoTimer) { cancelAnimationFrame(demoTimer); demoTimer = null; }
   stream = track = imageCapture = null; video.srcObject = null;
+  sourceKind = ''; $('#camPanel').hidden = true;
   setDubbing(false);
   $('#btnDub').disabled = true; $('#btnForce').disabled = true;
   setState('Источник не выбран', 'var(--muted)');
@@ -417,6 +447,94 @@ $('#btnCapture').onclick = async () => {
     if (SHOWCASE) log('err', 'В этой демонстрации браузер запрещает захват экрана. Нажмите «Демо», а для игры откройте полную версию как файл в Chrome.');
     else if (e.name !== 'NotAllowedError') log('err', 'Не удалось захватить экран: ' + e.message);
   }
+};
+
+/* camera pointed at the TV */
+const camCanvas = document.createElement('canvas'), camCtx = camCanvas.getContext('2d');
+let camSrcW = 0, camSrcH = 0;
+// mirror / rotate 180 / digital zoom+pan of a raw camera frame in one draw
+function cameraView(frame, fw, fh){
+  camSrcW = fw; camSrcH = fh;
+  const z = clamp(S.camZoom || 1, 1, 5);
+  const vw = Math.max(16, Math.round(fw / z)), vh = Math.max(16, Math.round(fh / z));
+  const sx = clamp(S.camX ?? .5, 0, 1) * (fw - vw), sy = clamp(S.camY ?? .5, 0, 1) * (fh - vh);
+  if (camCanvas.width !== vw || camCanvas.height !== vh) { camCanvas.width = vw; camCanvas.height = vh; }
+  const fx = !!S.camMirror !== !!S.camRot, fy = !!S.camRot; // flips applied to the raw frame
+  camCtx.setTransform(fx ? -1 : 1, 0, 0, fy ? -1 : 1, fx ? fw - sx : -sx, fy ? fh - sy : -sy);
+  camCtx.drawImage(frame, 0, 0, fw, fh);
+  camCtx.setTransform(1, 0, 0, 1, 0, 0);
+  return camCanvas;
+}
+
+async function startCamera(deviceId){
+  if (SHOWCASE) { log('err', 'В этой демонстрации браузер запрещает камеру. Откройте полную версию: dmitryrotar-bit.github.io/gta-dub'); return; }
+  const video = {width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 15}};
+  let s;
+  try {
+    s = await navigator.mediaDevices.getUserMedia({video: deviceId ? {...video, deviceId: {exact: deviceId}} : video, audio: false});
+  } catch (e) {
+    if (deviceId && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError')) return startCamera('');
+    log('err', e.name === 'NotAllowedError' ? 'Доступ к камере запрещён: разрешите камеру для этого сайта (значок в адресной строке)' : 'Камера не включилась: ' + e.message);
+    return;
+  }
+  await useStream(s, 'камера');
+  const cur = track.getSettings().deviceId || '';
+  S.camId = cur; saveS();
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    $('#camSelect').innerHTML = cams.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Камера ' + (i + 1))}</option>`).join('');
+    $('#camSelect').value = cur;
+  } catch {}
+  const st = track.getSettings();
+  if (st.width) log('sys', `Камера: ${st.width}×${st.height}`);
+}
+$('#btnCamera').onclick = () => startCamera(S.camId);
+$('#camSelect').onchange = e => startCamera(e.target.value);
+
+function syncInputs(){
+  document.querySelectorAll('[data-k]').forEach(el => { const k = el.dataset.k; if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = S[k]; });
+}
+$('#btnCamReset').onclick = () => {
+  Object.assign(S, {camMirror: false, camRot: false, camZoom: 1, camX: .5, camY: .5}); saveS(); syncInputs(); resetDetector();
+};
+// wheel over the preview zooms the camera around the cursor
+preview.addEventListener('wheel', e => {
+  if (sourceKind !== 'camera' || !camSrcW) return;
+  e.preventDefault();
+  const r = preview.getBoundingClientRect();
+  const u = clamp((e.clientX - r.left) / r.width, 0, 1), v = clamp((e.clientY - r.top) / r.height, 0, 1);
+  const z0 = clamp(S.camZoom || 1, 1, 5), z1 = clamp(z0 * (e.deltaY < 0 ? 1.1 : 1 / 1.1), 1, 5);
+  const vw0 = camSrcW / z0, vh0 = camSrcH / z0, vw1 = camSrcW / z1, vh1 = camSrcH / z1;
+  const X = S.camX * (camSrcW - vw0) + u * vw0, Y = S.camY * (camSrcH - vh0) + v * vh0;
+  S.camZoom = +z1.toFixed(3);
+  S.camX = camSrcW - vw1 > 1 ? clamp((X - u * vw1) / (camSrcW - vw1), 0, 1) : .5;
+  S.camY = camSrcH - vh1 > 1 ? clamp((Y - v * vh1) / (camSrcH - vh1), 0, 1) : .5;
+  saveS(); syncInputs(); resetDetector();
+}, {passive: false});
+
+/* API key check: tiny request that proves key, balance and model access */
+function setKeyStatus(text, color){ const el = $('#keyStatus'); el.textContent = text; el.style.color = color || 'var(--muted)'; }
+$('#btnCheckKey').onclick = async () => {
+  if (SHOWCASE) return setKeyStatus('В демонстрации проверка недоступна: откройте полную версию', 'var(--bad)');
+  if (!S.apiKey) return setKeyStatus('Сначала вставьте ключ', 'var(--bad)');
+  if (!/^sk-/.test(S.apiKey)) return setKeyStatus('✕ Ключ OpenAI начинается с «sk-», похоже, скопировано что-то другое', 'var(--bad)');
+  const b = $('#btnCheckKey'); b.disabled = true; setKeyStatus('Проверяю…');
+  try {
+    const r = await api('/chat/completions', {model: S.vision, max_completion_tokens: 5, messages: [{role: 'user', content: 'ok'}]});
+    if (r.ok) { setKeyStatus(`✓ Ключ работает, модель ${S.vision} доступна`, 'var(--ok)'); log('sys', 'Ключ OpenAI проверен: работает'); return; }
+    let msg = '', code = '';
+    try { const j = await r.json(); msg = j.error?.message || ''; code = (j.error?.code || '') + ' ' + (j.error?.type || ''); } catch {}
+    let human;
+    if (r.status === 401) human = 'Ключ неверный или удалён. Скопируйте его заново на platform.openai.com/api-keys';
+    else if (r.status === 429 && /quota|billing/i.test(code + msg)) human = 'Ключ верный, но на балансе нет денег. Пополните: platform.openai.com → Billing';
+    else if (r.status === 429) human = 'Слишком много запросов, подождите минуту и проверьте снова';
+    else if (r.status === 404 || /model/i.test(code)) human = `Ключ верный, но модель «${S.vision}» недоступна. Впишите в «Модель распознавания»: gpt-4o-mini`;
+    else if (r.status === 403) human = 'Доступ запрещён: ' + msg;
+    else human = `Ошибка ${r.status}: ${msg}`;
+    setKeyStatus('✕ ' + human, 'var(--bad)');
+  } catch (e) {
+    setKeyStatus('✕ Нет связи с OpenAI: ' + e.message, 'var(--bad)');
+  } finally { b.disabled = false; }
 };
 
 /* demo: fake GTA-style subtitles on a canvas stream */
@@ -588,18 +706,21 @@ async function tick(){
   try {
     frame = await grab();
     if (!frame) return;
-    const fw = frame instanceof HTMLVideoElement ? frame.videoWidth : frame.width;
-    const fh = frame instanceof HTMLVideoElement ? frame.videoHeight : frame.height;
+    let fw = frame instanceof HTMLVideoElement ? frame.videoWidth : frame.width;
+    let fh = frame instanceof HTMLVideoElement ? frame.videoHeight : frame.height;
     if (!fw || !fh) return;
+    // camera: mirror / rotate / digital zoom first; everything after works on the resulting view
+    let img = frame;
+    if (sourceKind === 'camera') { img = cameraView(frame, fw, fh); fw = img.width; fh = img.height; }
     const now = performance.now();
     if (now - lastPreview > 300 || document.visibilityState === 'visible') {
       const pw = 960, ph = Math.round(960 * fh / fw);
       if (frameBuf.width !== pw || frameBuf.height !== ph) { frameBuf.width = pw; frameBuf.height = ph; preview.height = ph; }
-      fctx.drawImage(frame, 0, 0, pw, ph);
+      fctx.drawImage(img, 0, 0, pw, ph);
       if (!drag) renderPreview();
       lastPreview = now;
     }
-    if (dubbing || forceNext) analyze(frame, fw, fh);
+    if (dubbing || forceNext) analyze(img, fw, fh);
   } catch (e) { console.warn(e); }
   finally { if (frame && frame.close) frame.close(); tickBusy = false; }
 }
@@ -614,7 +735,8 @@ function analyze(frame, fw, fh){
   const R = S.region;
   const sx = R.x*fw, sy = R.y*fh, sw = R.w*fw, sh = R.h*fh;
   if (sw < 8 || sh < 4) return;
-  const SW = 200, SH = Math.max(6, Math.round(SW * sh / sw));
+  const cam = sourceKind === 'camera';
+  const SW = Math.round(Math.min(sw, cam ? 360 : 200)), SH = Math.max(6, Math.round(SW * sh / sw));
   if (sig.width !== SW || sig.height !== SH) { sig.width = SW; sig.height = SH; }
   sctx.drawImage(frame, sx, sy, sw, sh, 0, 0, SW, SH);
   const d = sctx.getImageData(0, 0, SW, SH).data, n = SW*SH;
@@ -631,16 +753,16 @@ function analyze(frame, fw, fh){
     forceNext = false; lastSent = {mask, cnt}; lastSendAt = now;
     requestOCR(makeCrop(frame, sx, sy, sw, sh)); return;
   }
-  if (ratio < 0.003) { prevMask = null; lastSent = null; unstableSince = 0; setState('Субтитров нет — жду', 'var(--muted)'); return; }
+  if (ratio < (cam ? 0.002 : 0.003)) { prevMask = null; lastSent = null; unstableSince = 0; setState('Субтитров нет — жду', 'var(--muted)'); return; }
 
   const dPrev = prevMask ? maskDiff(mask, prevMask, cnt, prevCnt) : 1;
   prevMask = mask; prevCnt = cnt;
-  if (dPrev > 0.25) {
+  if (dPrev > (cam ? 0.4 : 0.25)) { // camera sensor noise flips edge pixels
     if (!unstableSince) unstableSince = now;
     if (now - unstableSince < 2500) { setState('Текст меняется…', 'var(--blue)'); return; }
   } else unstableSince = 0;
 
-  if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < 0.3) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
+  if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < (cam ? 0.45 : 0.3)) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
   if (now - lastSendAt < 700) return;
   lastSent = {mask, cnt}; lastSendAt = now;
   setState('Распознаю…', 'var(--accent)');
@@ -649,7 +771,8 @@ function analyze(frame, fw, fh){
 
 function makeCrop(frame, sx, sy, sw, sh){
   const c = document.createElement('canvas');
-  const scale = S.ocr === 'gpt' ? Math.min(1, 1024 / sw) : Math.min(2.5, 1800 / sw);
+  // small camera crops are upscaled a bit so letters stay legible
+  const scale = S.ocr === 'gpt' ? Math.min(sourceKind === 'camera' ? 2 : 1, 1024 / sw) : Math.min(2.5, 1800 / sw);
   c.width = Math.max(1, Math.round(sw*scale)); c.height = Math.max(1, Math.round(sh*scale));
   c.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
   const cv = $('#crop'); cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
