@@ -80,6 +80,15 @@ def main():
         lines.append(f"  total delay ms: min {lag[0]}  median {lag[len(lag) // 2]}  max {lag[-1]}")
         lines.append(f"  voice first-byte ms: median {tts[len(tts) // 2]}   max queue {max(e['queue'] for e in plays)}")
     lines.append(f"  skipped as too old: {sum(e['type'] == 'skip-old' for e in events)}")
+    loc = [e for e in events if e['type'] == 'local']
+    if loc:
+        ms = sorted(e['ms'] for e in loc)
+        lines.append(f"  local reads: {len(loc)}  trusted (spoken without GPT): {sum(e['ok'] for e in loc)}  median {ms[len(ms) // 2]}ms")
+    said = [e for e in events if e['type'] == 'said']
+    if said:
+        bad = [e for e in said if e['sim'] < 0.85]
+        lines.append(f"  realtime said vs asked: {len(said)} lines, {len(bad)} differ (sim<0.85)")
+        for e in bad[:15]: lines.append(f"      asked: {e['text']}\n      said:  {e['said']}")
     lines.append('')
 
     # segments with no recognition sent while they were visible = likely missed subtitles

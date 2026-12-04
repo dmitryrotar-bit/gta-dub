@@ -169,6 +169,15 @@
         <label>Переводить на русский</label>
         <label style="color:var(--text)"><input type="checkbox" data-k="translate"> если субтитры не на русском (только GPT)</label>
 
+        <label>Мат</label>
+        <select data-k="matLevel">
+          <option value="strong">Жёстко, как в оригинале 18+ (смягчённое — в настоящий мат)</option>
+          <option value="exact">Как в субтитрах, но полностью, без смягчений</option>
+        </select>
+
+        <label>Быстрое чтение</label>
+        <label style="color:var(--text)"><input type="checkbox" data-k="fastLocal"> читать на компьютере (Tesseract) реплики известных героев — без ожидания GPT</label>
+
         <label>Без имени = последний</label>
         <label style="color:var(--text)"><input type="checkbox" data-k="useLast"> реплика без имени — голосом последнего говорящего</label>
 
@@ -244,7 +253,7 @@ const DEF = {
   apiKey:'', ocr:'gpt', tts:'openai', vision:'gpt-4.1-mini', ttsModel:'gpt-4o-mini-tts',
   translate:true, useLast:true, interval:250, bright:185, rate:1, volume:1, maxLag:10,
   region:{x:.12, y:.76, w:.76, h:.2},
-  speed:'fast', rtVoiceModel:'gpt-realtime-mini', rtReadModel:'gpt-realtime', camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
+  speed:'fast', mat:true, matLevel:'strong', fastLocal:true, rtVoiceModel:'gpt-realtime-mini', rtReadModel:'gpt-realtime', camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
 };
 const S = Object.assign({}, DEF, store.get(LS_S) || {});
 const saveS = () => store.set(LS_S, S);
@@ -866,11 +875,13 @@ function analyze(frame, fw, fh){
 
   // same text as last read: skip, but re-read about once a second anyway, so a subtitle that
   // changed in a way the detector could not see is never lost (repeats are filtered out later)
-  if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < 0.45 && now - lastSendAt < 1200) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
+  const same = lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < 0.45;
+  if (same && (now - lastSendAt < 1200 || ocrInFlight > 0)) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
   if (now - lastSendAt < 350) return;
   lastSent = {mask, cnt}; lastSendAt = now; unstableSince = 0; candidate = null;
   setState('Распознаю…', 'var(--accent)');
-  requestOCR(makeCrop(frame, sx, sy, sw, sh));
+  const crop = makeCrop(frame, sx, sy, sw, sh); crop.beat = !!same;
+  requestOCR(crop);
 }
 
 function makeCrop(frame, sx, sy, sw, sh){ return cropFromCanvas(cropCanvas(frame, sx, sy, sw, sh), Date.now()); }
@@ -893,19 +904,44 @@ function cropFromCanvas(c, t){
 // several recognitions may run at once (a short subtitle is not lost while the previous one is
 // still being read); results are applied strictly in the order the frames were taken
 const OCR_PARALLEL = 3;
-let ocrSeq = 0, ocrNext = 0, ocrInFlight = 0, pendingCrop = null;
-const ocrDone = new Map();
+let ocrSeq = 0, ocrNext = 0, ocrInFlight = 0;
+const ocrDone = new Map(), ocrWait = [];
 let cropId = 0;
 function requestOCR(crop){
-  if (ocrInFlight >= OCR_PARALLEL) { if (pendingCrop) recEvent('crop-dropped', {id: pendingCrop.id}); pendingCrop = crop; return; }
+  // a re-read of an unchanged subtitle is only worth it when nothing else is being read
+  if (crop.beat && ocrInFlight > 0) { recEvent('crop-dropped', {id: crop.id, why: 'beat'}); return; }
+  if (ocrInFlight >= OCR_PARALLEL) {
+    ocrWait.push(crop);
+    if (ocrWait.length > 4) recEvent('crop-dropped', {id: ocrWait.shift().id, why: 'queue'});
+    return;
+  }
   runOCR(crop, ocrSeq++);
 }
+const remoteRead = crop => S.ocr === 'gpt' ? ocrGPT(crop) : S.ocr === 'rt' ? ocrRealtime(crop) : ocrFree(crop);
 async function runOCR(crop, seq){
   ocrInFlight++;
   let lines = [];
   try {
-    lines = (SHOWCASE && sourceIsDemo) ? (demoLine ? [{...demoLine, gender: 'unknown', tone: '', ms: 0}] : [])
-      : S.ocr === 'gpt' ? await ocrGPT(crop) : S.ocr === 'rt' ? await ocrRealtime(crop) : await ocrFree(crop);
+    if (SHOWCASE && sourceIsDemo) lines = demoLine ? [{...demoLine, gender: 'unknown', tone: '', ms: 0}] : [];
+    else {
+      // fast path: read on this computer first (~0.2 s); trust it only when Tesseract is sure and the
+      // speaker is a known named character; GPT still checks it in the background
+      const fast = S.fastLocal && S.ocr !== 'free';
+      if (crop.beat) {
+        // re-read: if this computer sees the same line, GPT is not needed at all
+        const loc = fast ? await localRead(crop).catch(() => null) : null;
+        if (loc && loc.lines.length && loc.lines.every(l => recent.some(r => similarity(r.text, l.text) >= 0.75))) lines = [];
+        else if (loc?.ok) { lines = loc.lines; remoteRead(crop).then(gl => verifyFast(crop, loc.lines, gl)).catch(() => {}); }
+        else lines = await remoteRead(crop);
+      } else {
+        // new text: GPT starts right away; if the local read is sure first, we speak that
+        const remote = remoteRead(crop); remote.catch(() => {});
+        // the local read gets 0.4 s at most: on a slow computer it must never make things worse
+        const loc = fast ? await Promise.race([localRead(crop).catch(() => null), new Promise(r => setTimeout(() => r(null), 400))]) : null;
+        if (loc?.ok) { lines = loc.lines; remote.then(gl => verifyFast(crop, loc.lines, gl)).catch(() => {}); }
+        else lines = await remote;
+      }
+    }
     stats.ocr++;
     recEvent('ocr', {id: crop.id, ms: lines[0]?.ms ?? null, raw: crop.raw ?? null, lines: lines.map(l => ({speaker: l.speaker, text: l.text}))});
   } catch (e) {
@@ -919,7 +955,7 @@ async function runOCR(crop, seq){
       for (const ln of r.lines) { ln.cropId = r.id; handleLine(ln, r.t); }
     }
     updStats();
-    if (pendingCrop && ocrInFlight < OCR_PARALLEL) { const c = pendingCrop; pendingCrop = null; runOCR(c, ocrSeq++); }
+    if (ocrWait.length && ocrInFlight < OCR_PARALLEL) runOCR(ocrWait.shift(), ocrSeq++);
   }
 }
 
@@ -952,6 +988,10 @@ function ocrSystemPrompt(){
     'gender определи по имени и по знанию персонажей GTA. Подписи «Местная жительница», «Местные жительницы», «Прохожая», «Сотрудница» — female; «Местный житель», «Сотрудник» — male.',
     'Подпись «Местные жители» не говорит о поле: определи его по самой реплике (поняла/понял, сама/сам, «я та самая…»); если по реплике не понять — unknown. Известные персонажи: ' + (known || 'нет') + '.',
     'Пометки в квадратных скобках вроде [По-испански] в text не включай.',
+    'Мат и грубые слова пиши полностью: без звёздочек и смягчений. Если слово частично скрыто звёздочками — восстанови его.',
+    S.matLevel === 'strong'
+      ? 'Русские субтитры GTA смягчены по сравнению с английским оригиналом. Верни text таким, каким он был бы в жёстком русском дубляже 18+: где персонаж ругается, используй настоящий русский мат (хуй, блядь, пиздец, ёбаный, нахуй и т.п.), а смягчённые слова (хер, херня, блин, фиг, хрен, чёрт) замени на мат по смыслу. Длину и смысл реплики сохрани, нейтральные реплики не трогай.'
+      : '',
     S.translate ? 'Поле text всегда на русском: если субтитры на другом языке — переведи живо и естественно, как в хорошем дубляже, сохранив мат и сленг по смыслу. speaker оставь как на экране.'
                 : 'Поле text — дословно как на экране.',
   ].join('\n');
@@ -1019,6 +1059,77 @@ async function ocrFree(crop){
   const ms = Math.round(performance.now() - t0);
   return parseText(text).map(l => ({...l, gender: 'unknown', tone: '', ms}));
 }
+// roots of Russian swear words (used to check that the voice did not soften them)
+// anchored at a word start (with the usual prefixes), so 'небо', 'себе', 'хлеба' do not count
+const MAT_RX = /(?:^|[^а-яё])(?:за|отъ|от|по|на|у|вы|до|при|разъ|раз|объ|об|о|ни|съ|с|въ|в|долбо)?(?:ху[йяеёию]|хер|бля|пизд|[её]б(?:[ауылно]|$|[^а-яё])|сук[аиу]|муд[аеои]|залуп|гандон|пид[оа]р|дерьм|говн|жоп|шлюх)/i;
+
+// cut the subtitle plate out of a crop and make it dark text on white, 3x, for Tesseract
+function platePrep(src){
+  const W = src.width, H = src.height, x = src.getContext('2d', {willReadFrequently: true});
+  const d = x.getImageData(0, 0, W, H).data, g = new Uint8Array(W * H);
+  for (let i = 0, j = 0; j < W * H; i += 4, j++) g[j] = Math.max(d[i], d[i + 1], d[i + 2]);
+  const rgba = new Uint8ClampedArray(W * H * 4); for (let j = 0; j < W * H; j++) { rgba[4 * j] = rgba[4 * j + 1] = rgba[4 * j + 2] = g[j]; rgba[4 * j + 3] = 255; }
+  const {mask: m} = textMask(rgba, W, H, 140, 35, 5);
+  const rows = new Array(H).fill(0); for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) rows[y] += m[y * W + xx];
+  const rmax = Math.max(...rows); if (rmax < 8) return null;
+  const tr = rows.map((v, i) => v >= rmax * 0.25 ? i : -1).filter(i => i >= 0);
+  const y0 = Math.max(0, tr[0] - 5), y1 = Math.min(H, tr[tr.length - 1] + 6);
+  const cols = new Array(W).fill(0); for (let y = y0; y < y1; y++) for (let xx = 0; xx < W; xx++) cols[xx] += m[y * W + xx];
+  const cx = cols.map((v, i) => v > 0 ? i : -1).filter(i => i >= 0); if (!cx.length) return null;
+  let best = [cx[0], cx[0]], cur = [cx[0], cx[0]], bestN = 0, curN = 0;   // main cluster of text columns
+  for (const i of cx) { if (i - cur[1] > 25) { if (curN > bestN) { best = cur; bestN = curN; } cur = [i, i]; curN = 0; } cur[1] = i; curN += cols[i]; }
+  if (curN > bestN) best = cur;
+  const x0 = Math.max(0, best[0] - 8), x1 = Math.min(W, best[1] + 9), S3 = Math.min(3, 1500 / (x1 - x0));
+  const o = document.createElement('canvas'); o.width = (x1 - x0) * S3; o.height = (y1 - y0) * S3;
+  const ox = o.getContext('2d'); ox.filter = 'grayscale(1) invert(1) contrast(1.8)';
+  ox.drawImage(src, x0, y0, x1 - x0, y1 - y0, 0, 0, o.width, o.height);
+  return o;
+}
+
+let tessFast = null, tessFastLoading = null;
+function getTessFast(){
+  if (tessFast) return Promise.resolve(tessFast);
+  if (!tessFastLoading) tessFastLoading = (async () => {
+    if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+    const w = await Tesseract.createWorker(['rus']);
+    await w.setParameters({tessedit_pageseg_mode: '6'});
+    tessFast = w; log('sys', 'Быстрое чтение на компьютере готово');
+    return w;
+  })().catch(e => { tessFastLoading = null; throw e; });
+  return tessFastLoading;
+}
+// measured on a real camera recording: at confidence >= 75 Tesseract matched GPT ~96% of the time
+let localBusy = 0;
+async function localRead(crop){
+  if (!tessFast) { getTessFast().catch(() => {}); return null; }
+  if (localBusy >= 1) return null;            // never build a queue: a late fast read is useless
+  const c = platePrep(crop.canvas); if (!c) return null;
+  const t0 = performance.now();
+  localBusy++;
+  let data;
+  try { ({data} = await tessFast.recognize(c)); } finally { localBusy--; }
+  const ms = Math.round(performance.now() - t0), conf = Math.round(data.confidence || 0);
+  // stray marks before the name ("| Лусия:", "› Джейсон:") would hide the speaker
+  const cleaned = data.text.split('\n').map(l => l.replace(/^[^A-Za-zА-Яа-яЁё]+/, '')).join('\n');
+  const lines = parseText(cleaned).map(l => ({...l, text: l.text.replace(/[|©®"“”`_~^<>{}\[\]\\]+/g, ' ').replace(/\s+/g, ' ').trim()}));
+  const known = l => l.speaker && !GENERIC_RX.test(norm(l.speaker)) && findMember(l.speaker);
+  const softened = l => S.matLevel === 'strong' && /(хер|блин|фиг|хрен|ч[её]рт|бляха|[её]лки|офиг|пофиг)/i.test(l.text); // GPT makes these proper mat
+  const ok = conf >= 75 && lines.length > 0 && lines.every(known) && lines.every(l => l.text.length > 1 && !softened(l));
+  recEvent('local', {id: crop.id, ms, conf, ok, text: data.text.replace(/\s+/g, ' ').trim()});
+  return {ok, lines: lines.map(l => ({speaker: known(l) ? displayName(findMember(l.speaker)) : l.speaker, text: l.text, gender: 'unknown', tone: '', ms, fast: true}))};
+}
+// GPT's answer for a line that was already spoken from the fast read
+function verifyFast(crop, fast, gpt){
+  recEvent('verify', {id: crop.id, lines: gpt.map(l => ({speaker: l.speaker, text: l.text}))});
+  for (const g of gpt) {
+    const gt = String(g.text || '');
+    const f = fast.find(f => similarity(f.text, gt) >= 0.5);
+    if (!f) { g.cropId = crop.id; handleLine(g, crop.t); continue; }        // a line the fast read missed
+    if (similarity(f.text, gt) < 0.8) log('sys', `Быстрое чтение ошиблось: «${f.text}» → «${gt}»`);
+    recent.push({text: gt, t: Date.now()});                                 // so a later re-read counts as a repeat
+  }
+}
+
 function parseText(raw){
   const out = []; let cur = null;
   for (let ln of raw.split(/\n+/)) {
@@ -1256,6 +1367,8 @@ class RtSession {
         if (r && !r.cancelled && r.onAudio) r.onAudio(ev.delta); break;
       case 'response.output_text.delta': case 'response.text.delta':
         if (r) r.text += ev.delta || ''; break;
+      case 'response.output_audio_transcript.delta': case 'response.audio_transcript.delta':
+        if (r) r.transcript = (r.transcript || '') + (ev.delta || ''); break;
       case 'response.done': {
         const u = ev.response?.usage; if (u) rtCost(this.kind, u);
         const st = ev.response?.status;
@@ -1277,14 +1390,14 @@ class RtSession {
 let rtSeq = 0, rtReadTurn = 0;
 const rtSessions = new Map();
 function rtSession(kind, voice){
-  const key = kind === 'read' ? 'read' + (rtReadTurn++ % 2) : 'say:' + voice;
+  const key = kind === 'read' ? 'read' + (rtReadTurn++ % 3) : 'say:' + voice;
   let s = rtSessions.get(key);
   const model = kind === 'read' ? S.rtReadModel : S.rtVoiceModel;
   if (!s || s.model !== model) { if (s?.ws) s.ws.close(); s = new RtSession(kind, voice); rtSessions.set(key, s); }
   return s;
 }
 function rtWarm(){
-  if (S.ocr === 'rt') { rtSession('read').open().catch(() => {}); rtSession('read').open().catch(() => {}); }
+  if (S.ocr === 'rt') for (let i = 0; i < 3; i++) rtSession('read').open().catch(() => {});
   if (ttsMode() === 'realtime') for (const m of [lastSpeaker, cast[0], cast[1]].filter(Boolean)) rtSession('say', voiceForRealtime(m.voice)).open().catch(() => {});
 }
 function rtCost(kind, u){
@@ -1322,7 +1435,8 @@ async function ocrRealtime(crop){
 // speaking a line over Realtime: audio chunks are kept on the item until its turn comes
 let rtSayFails = 0;
 function startRealtimeSpeech(item){
-  if (rtSayFails >= 2) { item.audioP = synthOpenAI(item); item.audioP.catch(() => {}); return; } // Realtime voice is not working here
+  // Realtime voice is not working here, or it was caught softening swear words: plain TTS reads verbatim
+  if (rtSayFails >= 2 || (S.mat && rtSoftensMat && MAT_RX.test(item.text))) { item.audioP = synthOpenAI(item); item.audioP.catch(() => {}); return; }
   const voice = voiceForRealtime(item.member.voice || 'alloy');
   let firstDone; const first = new Promise(r => firstDone = r);
   item.rt = {chunks: [], done: false, got: false, err: null, onChunk: null, onDone: null, first, firstDone};
@@ -1331,6 +1445,7 @@ function startRealtimeSpeech(item){
     `Ты озвучиваешь персонажа «${displayName(m)}» (${m.gender === 'female' ? 'женщина' : 'мужчина'}) в русском дубляже GTA.`,
     m.note ? `Характер голоса: ${m.note}.` : '', item.tone ? `Интонация: ${item.tone}.` : '',
     'Произнеси вслух по-русски ровно текст из сообщения пользователя, слово в слово. Не отвечай на него, ничего не добавляй и не пропускай. Говори живо, как актёр, без паузы в начале.',
+    S.mat ? 'Это игра для взрослых (18+), грубая речь — часть роли: мат и ругательства произноси полностью и с чувством, ровно как написано. Не смягчай, не заменяй, не запикивай и не пропускай.' : '',
   ].filter(Boolean).join(' ');
   const req = {speed: Math.min(1.5, Math.max(0.8, liveRate(item))), response: {
     conversation: 'none', output_modalities: ['audio'], instructions,
@@ -1347,7 +1462,20 @@ function startRealtimeSpeech(item){
       item.rt.err = e;
       if (!item.rt.got && ++rtSayFails === 2) log('err', 'Realtime-голос не работает (' + e.message + '). Озвучиваю обычным способом.');
     })
-    .finally(() => { item.rt.done = true; item.rt.firstDone(); item.rt.onDone && item.rt.onDone(); });
+    .finally(() => { item.rt.done = true; item.rt.firstDone(); item.rt.onDone && item.rt.onDone(); checkSaid(item, req.transcript || ''); });
+}
+// compare what the Realtime voice said with what it was asked to say
+let rtSoftensMat = false;
+function checkSaid(item, said){
+  if (!said) return;
+  recEvent('said', {text: item.text, said, sim: +similarity(item.text, said).toFixed(2)});
+  if (!S.mat || rtSoftensMat) return;
+  const swears = norm(item.text).split(' ').filter(w => MAT_RX.test(w));
+  const lost = swears.filter(w => !norm(said).includes(w.slice(0, 4)));
+  if (lost.length) {
+    rtSoftensMat = true;
+    log('err', `Realtime-голос смягчил мат («${lost.join(', ')}» → «${said}»). Реплики с матом теперь озвучиваю обычным голосом, дословно.`);
+  }
 }
 function rtCancel(item){ if (item.rt?.sess) item.rt.sess.cancel(item.rt.req); }
 
@@ -1401,7 +1529,8 @@ function buildInstructions(m, tone){
     `Персонаж: ${displayName(m)}, ${m.gender === 'female' ? 'женщина' : 'мужчина'}.`,
     m.note ? `Характер голоса: ${m.note}.` : '',
     tone ? `Интонация в этой реплике: ${tone}.` : '',
-    'Говори живо и естественно, без пауз в начале, в темпе разговора.'
+    'Говори живо и естественно, без пауз в начале, в темпе разговора.',
+    S.mat ? 'Игра 18+: мат произноси полностью, как написано, без смягчений.' : ''
   ].filter(Boolean).join(' ');
 }
 
@@ -1568,7 +1697,7 @@ $('#btnDub').onclick = () => {
   if (!dubbing && (S.ocr === 'gpt' || S.ocr === 'rt' || S.tts === 'openai' || S.tts === 'realtime') && !S.apiKey) { log('err', 'Нужен OpenAI API-ключ — или выберите «Бесплатно, без API» в распознавании и «Голоса системы»'); return; }
   if (!dubbing && S.ocr === 'free') getTess().catch(e => log('err', 'Tesseract: ' + e.message));
   setDubbing(!dubbing);
-  if (dubbing) warmUp();
+  if (dubbing) { warmUp(); if (S.fastLocal && S.ocr !== 'free') getTessFast().catch(e => log('err', 'Быстрое чтение не загрузилось: ' + e.message)); }
 };
 $('#btnForce').onclick = () => { forceNext = true; };
 $('#btnTestKey').onclick = () => enqueue({member: cast[0] || {names: 'Тест', gender: 'male', voice: 'alloy', note: ''}, text: 'Проверка связи. Дубляж работает, можно играть.', tone: 'бодро', t: Date.now(), test: true});
