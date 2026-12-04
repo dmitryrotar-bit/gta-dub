@@ -533,9 +533,16 @@ $('#btnCheckKey').onclick = async () => {
     else human = `Ошибка ${r.status}: ${msg}`;
     setKeyStatus('✕ ' + human, 'var(--bad)');
   } catch (e) {
-    setKeyStatus('✕ Нет связи с OpenAI: ' + e.message, 'var(--bad)');
+    // OpenAI's rejection replies carry no CORS header, so the browser reports a bare network error.
+    // If OpenAI itself is reachable, the key is what was refused.
+    setKeyStatus(await openaiReachable()
+      ? '✕ OpenAI не принял ключ: он неверный, удалён или на балансе нет денег. Проверьте на platform.openai.com (API keys и Billing)'
+      : '✕ Нет связи с OpenAI: проверьте интернет или VPN', 'var(--bad)');
   } finally { b.disabled = false; }
 };
+async function openaiReachable(){
+  try { await fetch('https://api.openai.com/v1/models', {cache: 'no-store'}); return true; } catch { return false; }
+}
 
 /* demo: fake GTA-style subtitles on a canvas stream */
 $('#btnDemo').onclick = () => {
@@ -790,7 +797,7 @@ async function runOCR(crop){
     stats.ocr++; updStats();
     for (const ln of lines) handleLine(ln, crop.t);
   } catch (e) {
-    log('err', 'Распознавание: ' + e.message);
+    log('err', 'Распознавание: ' + (/failed to fetch/i.test(e.message) ? 'OpenAI не ответил. Нажмите «Проверить ключ» в настройках' : e.message));
   } finally {
     ocrBusy = false;
     if (pendingCrop) { const c = pendingCrop; pendingCrop = null; runOCR(c); }
@@ -1010,7 +1017,7 @@ async function pump(){
       else await speakSystem(item, rate);
     }
   } catch (e) {
-    log('err', 'Озвучка: ' + e.message);
+    log('err', 'Озвучка: ' + (/failed to fetch/i.test(e.message) ? 'OpenAI не ответил. Нажмите «Проверить ключ» в настройках' : e.message));
   } finally {
     playing = false; updStats(); pump();
   }
