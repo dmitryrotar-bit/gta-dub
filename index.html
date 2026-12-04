@@ -331,6 +331,7 @@ const FEM_NAMES = new Set(('lucia люсия лусия лючия amanda ама
 const MALE_A = new Set('никита илья лука кузьма фома саша миша гоша вова дима коля толя паша папа дядя joshua luca nikita elijah ezra noah andrea'.split(' '));
 
 // generic speaker captions used by the game for passers-by, staff, police...
+const COLOR_RU = {white: 'белый', yellow: 'жёлтый', green: 'зелёный', blue: 'синий', cyan: 'голубой', purple: 'фиолетовый', violet: 'фиолетовый', pink: 'розовый', orange: 'оранжевый', red: 'красный'};
 const GENERIC_RX = /(местн|жител|прохож|сотрудни|полицейск|охранни|продав|водител|бандит|незнаком|мужчина|женщина|парень|девушка|голос)/;
 const FEMALE_LABEL_RX = /(ниц[аы](\s|$)|женщин|девушк|девочк|дама(\s|$)|дамы|бабушк|тетк|тетя|леди|мисс|прохожая|незнакомка|сотрудница|продавщиц)/; // \b does not work with Cyrillic
 function guessGender(name){
@@ -776,8 +777,8 @@ async function tick(){
 
 /* ---------------- subtitle change detector ---------------- */
 const sig = document.createElement('canvas'), sctx = sig.getContext('2d', {willReadFrequently:true});
-let prevMask = null, prevCnt = 0, lastSent = null, unstableSince = 0, lastSendAt = 0, forceNext = false;
-function resetDetector(){ prevMask = null; lastSent = null; unstableSince = 0; }
+let prevMask = null, prevCnt = 0, lastSent = null, unstableSince = 0, lastSendAt = 0, forceNext = false, candidate = null;
+function resetDetector(){ prevMask = null; lastSent = null; unstableSince = 0; candidate = null; }
 function maskDiff(a, b, ca, cb){ let d = 0; for (let i=0;i<a.length;i++) d += a[i] ^ b[i]; return d / Math.max(ca, cb, 1); }
 
 // Text = bright strokes that stand out from what is right around them (white letters on the
@@ -827,7 +828,14 @@ function analyze(frame, fw, fh){
     forceNext = false; lastSent = {mask, cnt}; lastSendAt = now;
     requestOCR(makeCrop(frame, sx, sy, sw, sh)); return;
   }
-  if (ratio < 0.004) { prevMask = null; lastSent = null; unstableSince = 0; setState('Субтитров нет — жду', 'var(--muted)'); return; }
+  if (ratio < 0.004) {
+    // a short line can vanish before it ever looked steady: read its last frame now
+    if (candidate && (!lastSent || maskDiff(candidate.mask, lastSent.mask, candidate.cnt, lastSent.cnt) >= 0.45)) {
+      requestOCR(cropFromCanvas(candidate.canvas, candidate.t)); lastSendAt = now;
+    }
+    candidate = null; prevMask = null; lastSent = null; unstableSince = 0;
+    setState('Субтитров нет — жду', 'var(--muted)'); return;
+  }
 
   const dPrev = prevMask ? maskDiff(mask, prevMask, cnt, prevCnt) : 1;
   prevMask = mask; prevCnt = cnt;
@@ -835,26 +843,38 @@ function analyze(frame, fw, fh){
   // camera noise can keep the picture "moving" forever
   if (dPrev > 0.45) {
     if (!unstableSince) unstableSince = now;
-    if (now - unstableSince < 600) { setState('Текст меняется…', 'var(--blue)'); return; }
+    if (now - unstableSince < 600) {
+      // text changed into something new while a previous unread one was waiting: read that one first
+      if (candidate && maskDiff(mask, candidate.mask, cnt, candidate.cnt) >= 0.45 &&
+          (!lastSent || maskDiff(candidate.mask, lastSent.mask, candidate.cnt, lastSent.cnt) >= 0.45)) {
+        requestOCR(cropFromCanvas(candidate.canvas, candidate.t)); lastSent = {mask: candidate.mask, cnt: candidate.cnt}; lastSendAt = now;
+      }
+      candidate = {canvas: cropCanvas(frame, sx, sy, sw, sh), t: Date.now(), mask, cnt};
+      setState('Текст меняется…', 'var(--blue)'); return;
+    }
   } else unstableSince = 0;
 
   // same text as last read: skip, but re-read about once a second anyway, so a subtitle that
   // changed in a way the detector could not see is never lost (repeats are filtered out later)
   if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < 0.45 && now - lastSendAt < 1200) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
   if (now - lastSendAt < 350) return;
-  lastSent = {mask, cnt}; lastSendAt = now; unstableSince = 0;
+  lastSent = {mask, cnt}; lastSendAt = now; unstableSince = 0; candidate = null;
   setState('Распознаю…', 'var(--accent)');
   requestOCR(makeCrop(frame, sx, sy, sw, sh));
 }
 
-function makeCrop(frame, sx, sy, sw, sh){
+function makeCrop(frame, sx, sy, sw, sh){ return cropFromCanvas(cropCanvas(frame, sx, sy, sw, sh), Date.now()); }
+function cropCanvas(frame, sx, sy, sw, sh){
   const c = document.createElement('canvas');
   // small camera crops are upscaled a bit so letters stay legible
   const scale = S.ocr === 'gpt' ? Math.min(sourceKind === 'camera' ? 2 : 1, (S.speed === 'quality' ? 800 : 640) / sw) : Math.min(2.5, 1800 / sw);
   c.width = Math.max(1, Math.round(sw*scale)); c.height = Math.max(1, Math.round(sh*scale));
   c.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+function cropFromCanvas(c, t){
   const cv = $('#crop'); cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
-  const crop = {canvas: c, t: Date.now(), id: ++cropId};
+  const crop = {canvas: c, t, id: ++cropId};
   if (REC.on) recEvent('crop', {id: crop.id, img: c.toDataURL('image/jpeg', 0.8)});
   return crop;
 }
@@ -894,8 +914,10 @@ async function runOCR(crop, seq){
 }
 
 function needKey(){ if (!S.apiKey) throw new Error('Вставьте OpenAI API-ключ в настройках (или выберите бесплатные режимы)'); }
+let lastApiAt = 0;
 async function api(path, body){
   needKey();
+  lastApiAt = Date.now();
   return fetch('https://api.openai.com/v1' + path, {
     method: 'POST',
     headers: {'Authorization': 'Bearer ' + S.apiKey, 'Content-Type': 'application/json'},
@@ -913,10 +935,12 @@ async function ocrGPT(crop){
     'Ты читаешь субтитры с кадра видеоигры GTA и готовишь их для озвучки.',
     'Обычный формат строки: «Имя: реплика». Имя может быть цветным. На кадре может быть 1–2 реплики разных персонажей.',
     S.speed === 'quality'
-      ? 'Верни строго JSON: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика","tone":"интонация 2-5 словами"}]}.'
-      : 'Верни строго JSON без лишних полей: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика"}]}.',
+      ? 'Верни строго JSON: {"lines":[{"speaker":"имя как на экране или пустая строка","color":"цвет имени","gender":"male|female|unknown","text":"реплика","tone":"интонация 2-5 словами"}]}.'
+      : 'Верни строго JSON без лишних полей: {"lines":[{"speaker":"имя как на экране или пустая строка","color":"цвет имени","gender":"male|female|unknown","text":"реплика"}]}.',
+    'color — цвет, которым написано имя: white, yellow, green, blue, cyan, purple, pink, orange или red. Игра красит разных людей с одинаковой подписью разными цветами.',
     'Если субтитров нет или текст нечитаем — {"lines":[]}. Ничего не придумывай, не добавляй текст, которого нет. Игнорируй элементы интерфейса, подсказки управления, деньги, карту.',
-    'gender определи по имени и по знанию персонажей GTA. Подписи вроде «Местные жительницы», «Прохожая», «Сотрудница» — female; «Местные жители», «Местный житель», «Сотрудник» — male. Известные персонажи: ' + (known || 'нет') + '.',
+    'gender определи по имени и по знанию персонажей GTA. Подписи «Местная жительница», «Местные жительницы», «Прохожая», «Сотрудница» — female; «Местный житель», «Сотрудник» — male.',
+    'Подпись «Местные жители» не говорит о поле: определи его по самой реплике (поняла/понял, сама/сам, «я та самая…»); если по реплике не понять — unknown. Известные персонажи: ' + (known || 'нет') + '.',
     'Пометки в квадратных скобках вроде [По-испански] в text не включай.',
     S.translate ? 'Поле text всегда на русском: если субтитры на другом языке — переведи живо и естественно, как в хорошем дубляже, сохранив мат и сленг по смыслу. speaker оставь как на экране.'
                 : 'Поле text — дословно как на экране.',
@@ -1007,6 +1031,17 @@ function handleLine(ln, t){
   recent.push({text, t: now});
 
   let speaker = String(ln.speaker || '').replace(/[:：]+$/, '').trim();
+  // the game reuses captions like "Местные жители" for different people, but paints each
+  // person's name in its own colour; grammar of the line tells the gender
+  if (speaker && GENERIC_RX.test(norm(speaker))) {
+    const rawCol = String(ln.color || '').toLowerCase();
+    const col = COLOR_RU[Object.keys(COLOR_RU).find(k => rawCol.includes(k))] || '';
+    let g = ln.gender === 'female' || ln.gender === 'male' ? ln.gender : '';
+    if (!g && FEMALE_LABEL_RX.test(norm(speaker))) g = 'female';
+    if (!g && lastSpeaker && norm(displayName(lastSpeaker)).startsWith(norm(speaker + (col ? ' ' + col : '')))) g = lastSpeaker.gender;
+    speaker = speaker + (col ? ' ' + col : '') + (g === 'female' ? ' (ж)' : g === 'male' ? ' (м)' : '');
+    if (g) ln.gender = g;
+  }
   let member = null;
   if (speaker) {
     member = findMember(speaker);
@@ -1015,7 +1050,7 @@ function handleLine(ln, t){
       const pretty = speaker.length > 2 && speaker === speaker.toUpperCase() ? speaker.charAt(0) + speaker.slice(1).toLowerCase() : speaker;
       member = {id: uid(), names: pretty, gender: g, voice: pickVoice(g), note: ''};
       cast.push(member); saveCast(); renderCast();
-      log('sys', `Новый персонаж: ${pretty} (${g === 'female' ? 'ж' : 'м'}, голос ${member.voice})`);
+      log('sys', `Новый персонаж: ${pretty}${/\((м|ж)\)$/.test(pretty) ? '' : ` (${g === 'female' ? 'ж' : 'м'})`}, голос ${member.voice}`);
     }
   } else if (S.useLast && lastSpeaker && now - lastSpeakerAt < 8000) {
     member = lastSpeaker;
@@ -1120,6 +1155,8 @@ function voiceForModel(v){ return /^tts-1/.test(S.ttsModel) && !TTS1_VOICES.incl
 
 // open the TLS connection and CORS preflights up front, so the first real line is not slower:
 // empty bodies are rejected instantly and cost nothing
+// a quiet minute lets the browser close the connection, and the next line pays for a new one
+setInterval(() => { if (dubbing && Date.now() - lastApiAt > 20000) warmUp(); }, 10000);
 function warmUp(){
   if (SHOWCASE || !S.apiKey || S.ocr !== 'gpt') return;
   api('/chat/completions', {}).catch(() => {});
