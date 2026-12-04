@@ -468,7 +468,7 @@ function cameraView(frame, fw, fh){
 
 async function startCamera(deviceId){
   if (SHOWCASE) { log('err', 'В этой демонстрации браузер запрещает камеру. Откройте полную версию: dmitryrotar-bit.github.io/gta-dub'); return; }
-  const video = {width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 15}};
+  const video = {width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 30}};
   let s;
   try {
     s = await navigator.mediaDevices.getUserMedia({video: deviceId ? {...video, deviceId: {exact: deviceId}} : video, audio: false});
@@ -701,9 +701,29 @@ ticker.onmessage = () => tick();
 function restartTicker(){ ticker.postMessage(stream ? Math.max(150, S.interval || 400) : 0); }
 
 async function grab(){
-  if (imageCapture) { try { return await imageCapture.grabFrame(); } catch {} }
+  // camera: the playing <video> is the fastest frame source; grabFrame() on a webcam stalls it
+  if (imageCapture && sourceKind !== 'camera') { try { return await imageCapture.grabFrame(); } catch {} }
   return video.videoWidth ? video : null;
 }
+
+function drawPreviewFrame(img, fw, fh){
+  const pw = 960, ph = Math.round(960 * fh / fw);
+  if (frameBuf.width !== pw || frameBuf.height !== ph) { frameBuf.width = pw; frameBuf.height = ph; preview.height = ph; }
+  fctx.drawImage(img, 0, 0, pw, ph);
+  renderPreview();
+}
+
+// smooth live preview (~30 fps) while the page is visible; analysis runs separately on the ticker
+let lastRaf = 0;
+function previewLoop(t){
+  requestAnimationFrame(previewLoop);
+  if (!track || !video.videoWidth || t - lastRaf < 30) return;
+  lastRaf = t;
+  let img = video, fw = video.videoWidth, fh = video.videoHeight;
+  if (sourceKind === 'camera') { img = cameraView(video, fw, fh); fw = img.width; fh = img.height; }
+  drawPreviewFrame(img, fw, fh);
+}
+requestAnimationFrame(previewLoop);
 
 let tickBusy = false, lastPreview = 0;
 async function tick(){
@@ -720,13 +740,8 @@ async function tick(){
     let img = frame;
     if (sourceKind === 'camera') { img = cameraView(frame, fw, fh); fw = img.width; fh = img.height; }
     const now = performance.now();
-    if (now - lastPreview > 300 || document.visibilityState === 'visible') {
-      const pw = 960, ph = Math.round(960 * fh / fw);
-      if (frameBuf.width !== pw || frameBuf.height !== ph) { frameBuf.width = pw; frameBuf.height = ph; preview.height = ph; }
-      fctx.drawImage(img, 0, 0, pw, ph);
-      if (!drag) renderPreview();
-      lastPreview = now;
-    }
+    // hidden tab: requestAnimationFrame is paused, so refresh the preview from here now and then
+    if (document.visibilityState !== 'visible' && now - lastPreview > 1000) { drawPreviewFrame(img, fw, fh); lastPreview = now; }
     if (dubbing || forceNext) analyze(img, fw, fh);
   } catch (e) { console.warn(e); }
   finally { if (frame && frame.close) frame.close(); tickBusy = false; }
