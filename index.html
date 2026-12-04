@@ -675,7 +675,7 @@ $('#btnRegionFull').onclick = () => { commitRegion({x: .02, y: .62, w: .96, h: .
 function renderPreview(){
   pctx.fillStyle = '#000'; pctx.fillRect(0, 0, preview.width, preview.height);
   if (frameBuf.width > 1) pctx.drawImage(frameBuf, 0, 0, preview.width, preview.height);
-  else { pctx.fillStyle = '#555'; pctx.font = '20px sans-serif'; pctx.textAlign = 'center'; pctx.fillText('Выберите окно PS Remote Play или нажмите «Демо»', preview.width/2, preview.height/2); pctx.textAlign = 'left'; }
+  else { pctx.fillStyle = '#555'; pctx.font = '20px sans-serif'; pctx.textAlign = 'center'; pctx.fillText('Нажмите «Камера на телевизор», «Окно PS Remote Play» или «Демо»', preview.width/2, preview.height/2); pctx.textAlign = 'left'; }
   const R = draftR || S.region;
   const W = preview.width, H = preview.height;
   pctx.fillStyle = 'rgba(0,0,0,.45)';
