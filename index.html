@@ -134,6 +134,7 @@
         <select data-k="ocr">
           <option value="gpt">GPT (точно, понимает имена и пол)</option>
           <option value="free">Бесплатно, без API (Tesseract)</option>
+          <option value="rt">GPT Realtime (эксперимент)</option>
         </select>
 
         <label>Скорость</label>
@@ -142,6 +143,7 @@
           <option value="turbo">Максимум скорости — может чаще ошибаться</option>
           <option value="instant">Мгновенный голос — голоса системы</option>
           <option value="quality">Качество — живая интонация, дольше</option>
+          <option value="realtime">⚡ Realtime — эксперимент, самый быстрый</option>
           <option value="custom">Свои модели</option>
         </select>
 
@@ -149,6 +151,7 @@
         <select data-k="tts">
           <option value="openai">OpenAI (живые голоса)</option>
           <option value="browser">Голоса системы (бесплатно)</option>
+          <option value="realtime">OpenAI Realtime (эксперимент)</option>
         </select>
 
         <label>Модель распознавания</label>
@@ -156,6 +159,12 @@
 
         <label>Модель голоса</label>
         <input type="text" data-k="ttsModel">
+
+        <label>Realtime: голос</label>
+        <input type="text" data-k="rtVoiceModel">
+
+        <label>Realtime: чтение</label>
+        <input type="text" data-k="rtReadModel">
 
         <label>Переводить на русский</label>
         <label style="color:var(--text)"><input type="checkbox" data-k="translate"> если субтитры не на русском (только GPT)</label>
@@ -209,6 +218,7 @@
           <li>«Выбрать окно PS Remote Play» → вкладка «Окно» → выберите PS Remote Play. Если macOS спросит доступ к записи экрана — разрешите Chrome и перезапустите его.</li>
           <li>Протяните рамку по зоне субтитров на превью, нажмите «Дубляж: вкл».</li>
           <li>Если окно приходит чёрным — выберите вместо окна «Весь экран».</li>
+          <li><b>⚡ Realtime (эксперимент):</b> в «Скорость» выберите «Realtime». Чтение и голос идут по постоянным соединениям, без отдельного запроса на каждую реплику, поэтому быстрее. Голоса такие же живые, но дороже: примерно $1–3 за час игры. Если у вашего ключа нет доступа к Realtime, страница сама вернётся к обычному способу и напишет об этом в журнале.</li>
           <li><b>Если стрим через Remote Play тормозит:</b> поставьте ноутбук перед телевизором, нажмите «Камера на телевизор», приблизьте экран ползунками, обведите субтитры. Remote Play тогда не нужен вообще.</li>
         </ol>
         <div class="hint">Примерная цена с GPT: распознавание ~$0.0003 за реплику + голос ~$0.015 за минуту речи. Час игры обычно $0.5–1.5.</div>
@@ -234,7 +244,7 @@ const DEF = {
   apiKey:'', ocr:'gpt', tts:'openai', vision:'gpt-4.1-mini', ttsModel:'gpt-4o-mini-tts',
   translate:true, useLast:true, interval:250, bright:185, rate:1, volume:1, maxLag:10,
   region:{x:.12, y:.76, w:.76, h:.2},
-  speed:'fast', camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
+  speed:'fast', rtVoiceModel:'gpt-realtime-mini', rtReadModel:'gpt-realtime', camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
 };
 const S = Object.assign({}, DEF, store.get(LS_S) || {});
 const saveS = () => store.set(LS_S, S);
@@ -895,7 +905,7 @@ async function runOCR(crop, seq){
   let lines = [];
   try {
     lines = (SHOWCASE && sourceIsDemo) ? (demoLine ? [{...demoLine, gender: 'unknown', tone: '', ms: 0}] : [])
-      : S.ocr === 'gpt' ? await ocrGPT(crop) : await ocrFree(crop);
+      : S.ocr === 'gpt' ? await ocrGPT(crop) : S.ocr === 'rt' ? await ocrRealtime(crop) : await ocrFree(crop);
     stats.ocr++;
     recEvent('ocr', {id: crop.id, ms: lines[0]?.ms ?? null, raw: crop.raw ?? null, lines: lines.map(l => ({speaker: l.speaker, text: l.text}))});
   } catch (e) {
@@ -929,9 +939,9 @@ async function apiError(r){
   return new Error(`HTTP ${r.status}: ${t.slice(0, 200)}`);
 }
 
-async function ocrGPT(crop){
+function ocrSystemPrompt(){
   const known = cast.map(m => `${displayName(m)} (${m.gender === 'female' ? 'ж' : 'м'})`).join(', ');
-  const sys = [
+  return [
     'Ты читаешь субтитры с кадра видеоигры GTA и готовишь их для озвучки.',
     'Обычный формат строки: «Имя: реплика». Имя может быть цветным. На кадре может быть 1–2 реплики разных персонажей.',
     S.speed === 'quality'
@@ -945,6 +955,13 @@ async function ocrGPT(crop){
     S.translate ? 'Поле text всегда на русском: если субтитры на другом языке — переведи живо и естественно, как в хорошем дубляже, сохранив мат и сленг по смыслу. speaker оставь как на экране.'
                 : 'Поле text — дословно как на экране.',
   ].join('\n');
+}
+function parseOcrJson(raw){
+  try { const p = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); return Array.isArray(p.lines) ? p.lines : []; }
+  catch { return []; }
+}
+async function ocrGPT(crop){
+  const sys = ocrSystemPrompt();
   const t0 = performance.now();
   const r = await api('/chat/completions', {
     model: S.vision,
@@ -1128,13 +1145,14 @@ $('#btnRec').onclick = () => REC.on ? recStop() : recStart();
 
 /* ---------------- speed presets ---------------- */
 const SPEEDS = {
-  quality: {vision: 'gpt-4.1-mini', ttsModel: 'gpt-4o-mini-tts', tts: 'openai'},
-  fast:    {vision: 'gpt-4.1-mini', ttsModel: 'tts-1',           tts: 'openai'},
-  turbo:   {vision: 'gpt-4.1-nano', ttsModel: 'tts-1',           tts: 'openai'},
-  instant: {vision: 'gpt-4.1-mini', ttsModel: 'tts-1',           tts: 'browser'},
+  quality:  {vision: 'gpt-4.1-mini', ttsModel: 'gpt-4o-mini-tts', tts: 'openai',   ocr: 'gpt'},
+  fast:     {vision: 'gpt-4.1-mini', ttsModel: 'tts-1',           tts: 'openai',   ocr: 'gpt'},
+  turbo:    {vision: 'gpt-4.1-nano', ttsModel: 'tts-1',           tts: 'openai',   ocr: 'gpt'},
+  instant:  {vision: 'gpt-4.1-mini', ttsModel: 'tts-1',           tts: 'browser',  ocr: 'gpt'},
+  realtime: {vision: 'gpt-4.1-mini', ttsModel: 'tts-1',           tts: 'realtime', ocr: 'rt'},
 };
 function detectSpeed(){
-  for (const [k, p] of Object.entries(SPEEDS)) if (p.vision === S.vision && p.ttsModel === S.ttsModel && p.tts === S.tts) return k;
+  for (const [k, p] of Object.entries(SPEEDS)) if (p.vision === S.vision && p.ttsModel === S.ttsModel && p.tts === S.tts && p.ocr === S.ocr) return k;
   return 'custom';
 }
 $('#speedSel').value = S.speed = detectSpeed(); saveS();
@@ -1144,7 +1162,7 @@ $('#speedSel').onchange = e => {
   if (p) Object.assign(S, p);
   saveS(); syncInputs(); setKeyStatus('', '');
 };
-['vision', 'ttsModel', 'tts'].forEach(k => document.querySelector(`[data-k=${k}]`).addEventListener('input', () => {
+['vision', 'ttsModel', 'tts', 'ocr'].forEach(k => document.querySelector(`[data-k=${k}]`).addEventListener('input', () => {
   S.speed = detectSpeed(); $('#speedSel').value = S.speed; saveS();
 }));
 
@@ -1158,10 +1176,211 @@ function voiceForModel(v){ return /^tts-1/.test(S.ttsModel) && !TTS1_VOICES.incl
 // a quiet minute lets the browser close the connection, and the next line pays for a new one
 setInterval(() => { if (dubbing && Date.now() - lastApiAt > 20000) warmUp(); }, 10000);
 function warmUp(){
-  if (SHOWCASE || !S.apiKey || S.ocr !== 'gpt') return;
+  if (SHOWCASE || !S.apiKey || S.ocr === 'free') return;
   api('/chat/completions', {}).catch(() => {});
   if (ttsMode() === 'openai') api('/audio/speech', {}).catch(() => {});
+  if (S.ocr === 'rt' || ttsMode() === 'realtime') rtWarm();
 }
+
+/* ---------------- OpenAI Realtime (experimental) ---------------- */
+// One persistent WebSocket per voice (a session's voice is fixed once it has spoken) plus two
+// for reading subtitles. Every request is an out-of-band response ("conversation": "none"), so
+// sessions stay stateless. Requests on one socket run one at a time.
+const RT_VOICES = ['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];
+const RT_MAP = {onyx: 'verse', nova: 'sage', fable: 'ballad'};
+function voiceForRealtime(v){ return RT_VOICES.includes(v) ? v : (RT_MAP[v] || 'alloy'); }
+
+class RtSession {
+  constructor(kind, voice){
+    this.kind = kind; this.voice = voice; this.q = []; this.cur = null; this.ws = null; this.opening = null; this.speed = 1;
+    this.model = kind === 'read' ? S.rtReadModel : S.rtVoiceModel;
+  }
+  open(){
+    if (this.ws && this.ws.readyState === 1) return Promise.resolve();
+    if (this.opening) return this.opening;
+    this.opening = new Promise((ok, bad) => {
+      let ws;
+      try { ws = new WebSocket('wss://api.openai.com/v1/realtime?model=' + encodeURIComponent(this.model), ['realtime', 'openai-insecure-api-key.' + S.apiKey]); }
+      catch (e) { this.opening = null; return bad(e); }
+      const fail = () => { this.opening = null; bad(new Error('Realtime: соединение не открылось (модель ' + this.model + ')')); };
+      ws.onerror = fail;
+      ws.onopen = () => {
+        ws.onerror = () => {};
+        this.ws = ws; this.opening = null; this.speed = 1;
+        const session = {type: 'realtime', audio: {input: {turn_detection: null}}};
+        if (this.kind === 'read') session.output_modalities = ['text'];
+        else Object.assign(session, {output_modalities: ['audio'], instructions: 'Ты голос русского дубляжа игры. Произносишь только текст реплики, ничего от себя.',
+          audio: {input: {turn_detection: null}, output: {format: {type: 'audio/pcm', rate: 24000}, voice: this.voice}}});
+        ws.send(JSON.stringify({type: 'session.update', event_id: 'setup' + (++rtSeq), session}));
+        ok();
+      };
+      ws.onmessage = e => this.onEvent(JSON.parse(e.data));
+      ws.onclose = () => {
+        if (this.ws === ws) this.ws = null;
+        if (this.cur) { const r = this.cur; this.cur = null; r.reject(new Error('Realtime: соединение закрыто')); }
+        this.next();
+      };
+    });
+    return this.opening;
+  }
+  request(r){
+    return new Promise((resolve, reject) => {
+      Object.assign(r, {resolve, reject, id: 'r' + (++rtSeq)});
+      this.q.push(r); this.next();
+    });
+  }
+  async next(){
+    if (this.cur || !this.q.length) return;
+    const r = this.cur = this.q.shift();
+    try { await this.open(); }
+    catch (e) { this.cur = null; r.reject(e); return this.next(); }
+    if (r.cancelled) { this.cur = null; r.resolve(); return this.next(); }
+    if (r.speed && Math.abs(r.speed - this.speed) > 0.04) {
+      this.speed = r.speed;
+      this.ws.send(JSON.stringify({type: 'session.update', event_id: 'speed' + (++rtSeq), session: {type: 'realtime', audio: {output: {speed: r.speed}}}}));
+    }
+    r.t0 = performance.now(); r.text = '';
+    r.timer = setTimeout(() => this.finish(new Error('Realtime: нет ответа 8 с')), 8000);
+    this.ws.send(JSON.stringify({type: 'response.create', event_id: r.id, response: r.response}));
+  }
+  finish(err){
+    const r = this.cur; if (!r) return;
+    clearTimeout(r.timer); this.cur = null;
+    err ? r.reject(err) : r.resolve(r.text);
+    this.next();
+  }
+  onEvent(ev){
+    const r = this.cur;
+    switch (ev.type) {
+      case 'response.output_audio.delta': case 'response.audio.delta':
+        if (r && !r.cancelled && r.onAudio) r.onAudio(ev.delta); break;
+      case 'response.output_text.delta': case 'response.text.delta':
+        if (r) r.text += ev.delta || ''; break;
+      case 'response.done': {
+        const u = ev.response?.usage; if (u) rtCost(this.kind, u);
+        const st = ev.response?.status;
+        this.finish(st && st !== 'completed' && st !== 'cancelled' ? new Error('Realtime: ответ ' + st + ' ' + JSON.stringify(ev.response?.status_details || '')) : null);
+        break;
+      }
+      case 'error':
+        // errors about our own request end it; others (e.g. an unsupported session field) are only logged
+        if (r && (!ev.error?.event_id || ev.error.event_id === r.id)) this.finish(new Error('Realtime: ' + (ev.error?.message || 'ошибка')));
+        else console.warn('realtime', ev.error);
+        break;
+    }
+  }
+  cancel(r){
+    r.cancelled = true;
+    if (this.cur === r && this.ws?.readyState === 1) this.ws.send(JSON.stringify({type: 'response.cancel'}));
+  }
+}
+let rtSeq = 0, rtReadTurn = 0;
+const rtSessions = new Map();
+function rtSession(kind, voice){
+  const key = kind === 'read' ? 'read' + (rtReadTurn++ % 2) : 'say:' + voice;
+  let s = rtSessions.get(key);
+  const model = kind === 'read' ? S.rtReadModel : S.rtVoiceModel;
+  if (!s || s.model !== model) { if (s?.ws) s.ws.close(); s = new RtSession(kind, voice); rtSessions.set(key, s); }
+  return s;
+}
+function rtWarm(){
+  if (S.ocr === 'rt') { rtSession('read').open().catch(() => {}); rtSession('read').open().catch(() => {}); }
+  if (ttsMode() === 'realtime') for (const m of [lastSpeaker, cast[0], cast[1]].filter(Boolean)) rtSession('say', voiceForRealtime(m.voice)).open().catch(() => {});
+}
+function rtCost(kind, u){
+  // rough list prices per 1M tokens: mini ≈ $0.6 text in / $20 audio out, full ≈ $4 / $64 (+$5 image)
+  const full = !/mini/.test(kind === 'read' ? S.rtReadModel : S.rtVoiceModel);
+  const audioOut = u.output_token_details?.audio_tokens ?? (kind === 'read' ? 0 : u.output_tokens || 0);
+  const textOut = (u.output_tokens || 0) - audioOut;
+  stats.cost += (u.input_tokens || 0) * (full ? 5e-6 : 0.6e-6) + audioOut * (full ? 64e-6 : 20e-6) + textOut * (full ? 16e-6 : 2.4e-6);
+  updStats();
+}
+
+// reading subtitles over Realtime; falls back to the normal request if Realtime can't do it
+let rtReadBroken = false;
+async function ocrRealtime(crop){
+  if (rtReadBroken) return ocrGPT(crop);
+  const t0 = performance.now();
+  try {
+    const raw = await rtSession('read').request({response: {
+      conversation: 'none', output_modalities: ['text'], instructions: ocrSystemPrompt(),
+      input: [{type: 'message', role: 'user', content: [
+        {type: 'input_text', text: 'Субтитры на этом фрагменте кадра:'},
+        {type: 'input_image', image_url: crop.canvas.toDataURL('image/jpeg', 0.8), detail: 'high'}]}],
+    }});
+    crop.raw = raw;
+    const lines = parseOcrJson(raw);
+    lines.forEach(l => l.ms = Math.round(performance.now() - t0));
+    return lines;
+  } catch (e) {
+    rtReadBroken = true;
+    log('err', 'Realtime-чтение не работает (' + e.message + '). Читаю обычным способом.');
+    return ocrGPT(crop);
+  }
+}
+
+// speaking a line over Realtime: audio chunks are kept on the item until its turn comes
+let rtSayFails = 0;
+function startRealtimeSpeech(item){
+  if (rtSayFails >= 2) { item.audioP = synthOpenAI(item); item.audioP.catch(() => {}); return; } // Realtime voice is not working here
+  const voice = voiceForRealtime(item.member.voice || 'alloy');
+  let firstDone; const first = new Promise(r => firstDone = r);
+  item.rt = {chunks: [], done: false, got: false, err: null, onChunk: null, onDone: null, first, firstDone};
+  const t0 = performance.now(), m = item.member;
+  const instructions = [
+    `Ты озвучиваешь персонажа «${displayName(m)}» (${m.gender === 'female' ? 'женщина' : 'мужчина'}) в русском дубляже GTA.`,
+    m.note ? `Характер голоса: ${m.note}.` : '', item.tone ? `Интонация: ${item.tone}.` : '',
+    'Произнеси вслух по-русски ровно текст из сообщения пользователя, слово в слово. Не отвечай на него, ничего не добавляй и не пропускай. Говори живо, как актёр, без паузы в начале.',
+  ].filter(Boolean).join(' ');
+  const req = {speed: Math.min(1.5, Math.max(0.8, liveRate(item))), response: {
+    conversation: 'none', output_modalities: ['audio'], instructions,
+    input: [{type: 'message', role: 'user', content: [{type: 'input_text', text: item.text}]}],
+    audio: {output: {voice}},
+  }, onAudio: b64 => {
+    if (!item.rt.got) { item.rt.got = true; rtSayFails = 0; item.ttsMs = Math.round(performance.now() - t0); item.rt.firstDone(); }
+    item.rt.onChunk ? item.rt.onChunk(b64) : item.rt.chunks.push(b64);
+  }};
+  item.rt.req = req;
+  const sess = item.rt.sess = rtSession('say', voice);
+  sess.request(req)
+    .then(() => {}, e => {
+      item.rt.err = e;
+      if (!item.rt.got && ++rtSayFails === 2) log('err', 'Realtime-голос не работает (' + e.message + '). Озвучиваю обычным способом.');
+    })
+    .finally(() => { item.rt.done = true; item.rt.firstDone(); item.rt.onDone && item.rt.onDone(); });
+}
+function rtCancel(item){ if (item.rt?.sess) item.rt.sess.cancel(item.rt.req); }
+
+let actx = null, actxGain = null, rtStop = null;
+function ensureAudio(){
+  if (!actx) { actx = new AudioContext({sampleRate: 24000}); actxGain = actx.createGain(); actxGain.connect(actx.destination); }
+  if (actx.state === 'suspended') actx.resume();
+  actxGain.gain.value = S.volume;
+}
+function pcm16ToBuffer(b64){
+  const bin = atob(b64), n = bin.length >> 1, buf = actx.createBuffer(1, n, 24000), ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8); if (v >= 32768) v -= 65536; ch[i] = v / 32768; }
+  return buf;
+}
+function playRealtime(item){
+  return new Promise(res => {
+    ensureAudio();
+    let at = actx.currentTime + 0.03, over = false;
+    const srcs = [];
+    const end = () => { if (over) return; over = true; rtStop = null; res(); };
+    const schedule = b64 => {
+      if (over) return;
+      const b = pcm16ToBuffer(b64), s = actx.createBufferSource();
+      s.buffer = b; s.connect(actxGain);
+      at = Math.max(at, actx.currentTime + 0.01); s.start(at); at += b.duration; srcs.push(s);
+    };
+    const finish = () => setTimeout(end, Math.max(0, at - actx.currentTime) * 1000 + 40);
+    item.rt.chunks.forEach(schedule); item.rt.chunks = [];
+    rtStop = () => { srcs.forEach(s => { try { s.stop(); } catch {} }); rtCancel(item); end(); };
+    if (item.rt.done) finish(); else { item.rt.onChunk = schedule; item.rt.onDone = finish; }
+  });
+}
+function rtStopPlayback(){ if (rtStop) rtStop(); }
 
 /* ---------------- speech ---------------- */
 const queue = [];
@@ -1169,6 +1388,7 @@ let playing = false, currentAudio = null;
 
 function enqueue(item){
   if (ttsMode() === 'openai') { item.audioP = synthOpenAI(item); item.audioP.catch(() => {}); }
+  else if (ttsMode() === 'realtime') startRealtimeSpeech(item);
   queue.push(item); updStats();
   // a new line arrived while one is still speaking: speed the current one up right away
   if (currentAudio && !currentAudio.paused) currentAudio.playbackRate = Math.max(currentAudio.playbackRate, liveRate());
@@ -1299,7 +1519,15 @@ async function pump(){
   try {
     const rate = liveRate(item);
     const tooOld = !item.test && Date.now() - item.t > (S.maxLag || 10) * 1000 && queue.length > 0;
-    if (ttsMode() === 'openai') {
+    if (ttsMode() === 'realtime' && item.rt) {
+      await item.rt.first;                      // first sound (or failure) of this line
+      if (tooOld) { rtCancel(item); log('sys', 'Пропущена отставшая реплика'); recEvent('skip-old', {text: item.text}); }
+      else if (item.rt.err && !item.rt.got) {   // Realtime failed for this line: classic voice
+        recEvent('rt-fallback', {text: item.text, msg: item.rt.err.message});
+        const resp = await synthOpenAI(item); showLag(item); recPlay(item, rate); await playResponse(resp, rate); recEvent('play-end', {text: item.text});
+      }
+      else { showLag(item); recPlay(item, rate); await playRealtime(item); recEvent('play-end', {text: item.text}); }
+    } else if (item.audioP) {
       const resp = await item.audioP;
       if (tooOld) { try { resp.body?.cancel(); } catch {} log('sys', 'Пропущена отставшая реплика'); recEvent('skip-old', {text: item.text}); }
       else { showLag(item); recPlay(item, rate); await playResponse(resp, rate); recEvent('play-end', {text: item.text}); }
@@ -1319,6 +1547,7 @@ $('#btnSkip').onclick = () => {
   queue.length = 0;
   if (currentAudio) { currentAudio.dataset.stopped = '1'; currentAudio.pause(); }
   if (window.speechSynthesis) speechSynthesis.cancel();
+  rtStopPlayback();
   updStats();
 };
 
@@ -1336,7 +1565,7 @@ $('#btnDub').onclick = () => {
     if (!sourceIsDemo) { log('err', 'В демонстрации работает только «Демо».'); return; }
     setDubbing(!dubbing); return;
   }
-  if (!dubbing && S.ocr === 'gpt' && !S.apiKey) { log('err', 'Нужен OpenAI API-ключ — или выберите «Бесплатно, без API» в распознавании и «Голоса системы»'); return; }
+  if (!dubbing && (S.ocr === 'gpt' || S.ocr === 'rt' || S.tts === 'openai' || S.tts === 'realtime') && !S.apiKey) { log('err', 'Нужен OpenAI API-ключ — или выберите «Бесплатно, без API» в распознавании и «Голоса системы»'); return; }
   if (!dubbing && S.ocr === 'free') getTess().catch(e => log('err', 'Tesseract: ' + e.message));
   setDubbing(!dubbing);
   if (dubbing) warmUp();
