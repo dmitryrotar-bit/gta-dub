@@ -65,6 +65,7 @@
   <button id="btnSkip" title="Остановить текущую реплику и очистить очередь">Стоп звук</button>
   <span class="pill">Распознано: <b id="stOcr">0</b></span>
   <span class="pill">Очередь: <b id="stQueue">0</b></span>
+  <span class="pill" title="Сколько прошло от появления субтитра до начала озвучки">Задержка: <b id="stLag">—</b></span>
   <span class="pill">≈ <b id="stCost">$0.000</b></span>
 </header>
 
@@ -220,12 +221,13 @@ const store = {
 };
 const DEF = {
   apiKey:'', ocr:'gpt', tts:'openai', vision:'gpt-4.1-mini', ttsModel:'gpt-4o-mini-tts',
-  translate:true, useLast:true, interval:400, bright:185, rate:1, volume:1, maxLag:10,
+  translate:true, useLast:true, interval:250, bright:185, rate:1, volume:1, maxLag:10,
   region:{x:.12, y:.76, w:.76, h:.2},
   camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
 };
 const S = Object.assign({}, DEF, store.get(LS_S) || {});
 const saveS = () => store.set(LS_S, S);
+if (S.interval === 400) S.interval = 250; // old default was slower
 
 // Inside a sandboxed frame (claude.ai link) screen capture and calls to OpenAI are blocked:
 // run as a showcase — demo scene, simulated recognition, system voices.
@@ -779,14 +781,16 @@ function analyze(frame, fw, fh){
 
   const dPrev = prevMask ? maskDiff(mask, prevMask, cnt, prevCnt) : 1;
   prevMask = mask; prevCnt = cnt;
-  if (dPrev > (cam ? 0.4 : 0.25)) { // camera sensor noise flips edge pixels
+  // wait for one steady frame (a subtitle swap can be caught mid-change), but never longer than ~0.6 s:
+  // camera noise can keep the picture "moving" forever
+  if (dPrev > (cam ? 0.5 : 0.25)) {
     if (!unstableSince) unstableSince = now;
-    if (now - unstableSince < 2500) { setState('Текст меняется…', 'var(--blue)'); return; }
+    if (now - unstableSince < 600) { setState('Текст меняется…', 'var(--blue)'); return; }
   } else unstableSince = 0;
 
   if (lastSent && maskDiff(mask, lastSent.mask, cnt, lastSent.cnt) < (cam ? 0.45 : 0.3)) { setState('Реплика прочитана — жду следующую', 'var(--ok)'); return; }
-  if (now - lastSendAt < 700) return;
-  lastSent = {mask, cnt}; lastSendAt = now;
+  if (now - lastSendAt < 350) return;
+  lastSent = {mask, cnt}; lastSendAt = now; unstableSince = 0;
   setState('Распознаю…', 'var(--accent)');
   requestOCR(makeCrop(frame, sx, sy, sw, sh));
 }
@@ -794,7 +798,7 @@ function analyze(frame, fw, fh){
 function makeCrop(frame, sx, sy, sw, sh){
   const c = document.createElement('canvas');
   // small camera crops are upscaled a bit so letters stay legible
-  const scale = S.ocr === 'gpt' ? Math.min(sourceKind === 'camera' ? 2 : 1, 1024 / sw) : Math.min(2.5, 1800 / sw);
+  const scale = S.ocr === 'gpt' ? Math.min(sourceKind === 'camera' ? 2 : 1, 800 / sw) : Math.min(2.5, 1800 / sw);
   c.width = Math.max(1, Math.round(sw*scale)); c.height = Math.max(1, Math.round(sh*scale));
   c.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
   const cv = $('#crop'); cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
@@ -802,20 +806,30 @@ function makeCrop(frame, sx, sy, sw, sh){
 }
 
 /* ---------------- OCR ---------------- */
-let ocrBusy = false, pendingCrop = null;
-function requestOCR(crop){ if (ocrBusy) { pendingCrop = crop; return; } runOCR(crop); }
-async function runOCR(crop){
-  ocrBusy = true;
+// several recognitions may run at once (a short subtitle is not lost while the previous one is
+// still being read); results are applied strictly in the order the frames were taken
+const OCR_PARALLEL = 3;
+let ocrSeq = 0, ocrNext = 0, ocrInFlight = 0, pendingCrop = null;
+const ocrDone = new Map();
+function requestOCR(crop){ if (ocrInFlight >= OCR_PARALLEL) { pendingCrop = crop; return; } runOCR(crop, ocrSeq++); }
+async function runOCR(crop, seq){
+  ocrInFlight++;
+  let lines = [];
   try {
-    const lines = (SHOWCASE && sourceIsDemo) ? (demoLine ? [{...demoLine, gender: 'unknown', tone: '', ms: 0}] : [])
+    lines = (SHOWCASE && sourceIsDemo) ? (demoLine ? [{...demoLine, gender: 'unknown', tone: '', ms: 0}] : [])
       : S.ocr === 'gpt' ? await ocrGPT(crop) : await ocrFree(crop);
-    stats.ocr++; updStats();
-    for (const ln of lines) handleLine(ln, crop.t);
+    stats.ocr++;
   } catch (e) {
     log('err', 'Распознавание: ' + (/failed to fetch/i.test(e.message) ? 'OpenAI не ответил. Нажмите «Проверить ключ» в настройках' : e.message));
   } finally {
-    ocrBusy = false;
-    if (pendingCrop) { const c = pendingCrop; pendingCrop = null; runOCR(c); }
+    ocrInFlight--;
+    ocrDone.set(seq, {lines, t: crop.t});
+    while (ocrDone.has(ocrNext)) {
+      const r = ocrDone.get(ocrNext); ocrDone.delete(ocrNext); ocrNext++;
+      for (const ln of r.lines) handleLine(ln, r.t);
+    }
+    updStats();
+    if (pendingCrop && ocrInFlight < OCR_PARALLEL) { const c = pendingCrop; pendingCrop = null; runOCR(c, ocrSeq++); }
   }
 }
 
@@ -852,7 +866,7 @@ async function ocrGPT(crop){
       {role: 'system', content: sys},
       {role: 'user', content: [
         {type: 'text', text: 'Субтитры на этом фрагменте кадра:'},
-        {type: 'image_url', image_url: {url: crop.canvas.toDataURL('image/jpeg', 0.85), detail: 'high'}}
+        {type: 'image_url', image_url: {url: crop.canvas.toDataURL('image/jpeg', 0.8), detail: 'high'}}
       ]}
     ]
   });
@@ -973,7 +987,44 @@ async function synthOpenAI(item){
   if (!r.ok && r.status === 400 && body.voice !== 'alloy') { body.voice = 'alloy'; r = await api('/audio/speech', body); }
   if (!r.ok) throw await apiError(r);
   stats.cost += item.text.length / 14 * 0.00025; updStats();
-  return URL.createObjectURL(await r.blob());
+  return r; // body is read while it plays (streaming), see playResponse
+}
+
+// start speaking on the first chunks of mp3 instead of waiting for the whole file
+function playResponse(resp, rate){
+  if (!window.MediaSource || !MediaSource.isTypeSupported('audio/mpeg') || !resp.body)
+    return resp.blob().then(b => playUrl(URL.createObjectURL(b), rate));
+  return new Promise(res => {
+    const ms = new MediaSource(), url = URL.createObjectURL(ms), a = new Audio();
+    currentAudio = a;
+    a.preservesPitch = true; a.volume = S.volume;
+    let finished = false, started = false;
+    const done = () => { if (finished) return; finished = true; if (currentAudio === a) currentAudio = null; URL.revokeObjectURL(url); res(); };
+    const start = () => { if (started) return; started = true; a.playbackRate = rate; a.play().catch(done); };
+    a.onended = done; a.onerror = done;
+    a.onpause = () => { if (a.dataset.stopped) { done(); try { reader?.cancel(); } catch {} } };
+    let reader = null;
+    ms.addEventListener('sourceopen', async () => {
+      try {
+        const sb = ms.addSourceBuffer('audio/mpeg');
+        reader = resp.body.getReader();
+        const append = chunk => new Promise((ok, bad) => {
+          sb.addEventListener('updateend', ok, {once: true});
+          sb.addEventListener('error', bad, {once: true});
+          sb.appendBuffer(chunk);
+        });
+        for (;;) {
+          const {done: end, value} = await reader.read();
+          if (end || finished) break;
+          await append(value);
+          start();
+        }
+        if (ms.readyState === 'open') ms.endOfStream();
+        start();
+      } catch { done(); }
+    }, {once: true});
+    a.src = url;
+  });
 }
 
 function playUrl(url, rate){
@@ -1014,6 +1065,8 @@ function speakSystem(item, rate){
   });
 }
 
+function showLag(item){ if (!item.test) $('#stLag').textContent = ((Date.now() - item.t) / 1000).toFixed(1) + ' с'; }
+
 async function pump(){
   if (playing) return;
   const item = queue.shift();
@@ -1024,12 +1077,12 @@ async function pump(){
     const rate = Math.min(1.7, (S.rate || 1) * (1 + 0.18 * queue.length));
     const tooOld = !item.test && Date.now() - item.t > (S.maxLag || 10) * 1000 && queue.length > 0;
     if (ttsMode() === 'openai') {
-      const url = await item.audioP;
-      if (tooOld) { URL.revokeObjectURL(url); log('sys', 'Пропущена отставшая реплика'); }
-      else await playUrl(url, rate);
+      const resp = await item.audioP;
+      if (tooOld) { try { resp.body?.cancel(); } catch {} log('sys', 'Пропущена отставшая реплика'); }
+      else { showLag(item); await playResponse(resp, rate); }
     } else {
       if (tooOld) log('sys', 'Пропущена отставшая реплика');
-      else await speakSystem(item, rate);
+      else { showLag(item); await speakSystem(item, rate); }
     }
   } catch (e) {
     log('err', 'Озвучка: ' + (/failed to fetch/i.test(e.message) ? 'OpenAI не ответил. Нажмите «Проверить ключ» в настройках' : e.message));
