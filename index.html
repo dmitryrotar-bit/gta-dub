@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GTA Дубляж</title>
+<link rel="preconnect" href="https://api.openai.com" crossorigin>
 <style>
   :root{
     --bg:#0e1013; --panel:#171a1f; --line:#262a31; --text:#e7e9ee; --muted:#8a919c;
@@ -65,7 +66,7 @@
   <button id="btnSkip" title="Остановить текущую реплику и очистить очередь">Стоп звук</button>
   <span class="pill">Распознано: <b id="stOcr">0</b></span>
   <span class="pill">Очередь: <b id="stQueue">0</b></span>
-  <span class="pill" title="Сколько прошло от появления субтитра до начала озвучки">Задержка: <b id="stLag">—</b></span>
+  <span class="pill" title="Сколько прошло от появления субтитра до начала озвучки">Задержка: <b id="stLag">—</b> <span id="stLagParts" style="opacity:.75"></span></span>
   <span class="pill">≈ <b id="stCost">$0.000</b></span>
 </header>
 
@@ -132,6 +133,15 @@
         <select data-k="ocr">
           <option value="gpt">GPT (точно, понимает имена и пол)</option>
           <option value="free">Бесплатно, без API (Tesseract)</option>
+        </select>
+
+        <label>Скорость</label>
+        <select id="speedSel">
+          <option value="fast">Быстро — меньше задержка (рекомендую)</option>
+          <option value="turbo">Максимум скорости — может чаще ошибаться</option>
+          <option value="instant">Мгновенный голос — голоса системы</option>
+          <option value="quality">Качество — живая интонация, дольше</option>
+          <option value="custom">Свои модели</option>
         </select>
 
         <label>Голоса</label>
@@ -223,11 +233,12 @@ const DEF = {
   apiKey:'', ocr:'gpt', tts:'openai', vision:'gpt-4.1-mini', ttsModel:'gpt-4o-mini-tts',
   translate:true, useLast:true, interval:250, bright:185, rate:1, volume:1, maxLag:10,
   region:{x:.12, y:.76, w:.76, h:.2},
-  camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
+  speed:'fast', camMirror:false, camRot:false, camZoom:1, camX:.5, camY:.5, camId:''
 };
 const S = Object.assign({}, DEF, store.get(LS_S) || {});
 const saveS = () => store.set(LS_S, S);
 if (S.interval === 400) S.interval = 250; // old default was slower
+if (!store.get(LS_S)?.speed && S.vision === 'gpt-4.1-mini' && S.ttsModel === 'gpt-4o-mini-tts') S.ttsModel = 'tts-1'; // first run of speed presets
 
 // Inside a sandboxed frame (claude.ai link) screen capture and calls to OpenAI are blocked:
 // run as a showcase — demo scene, simulated recognition, system voices.
@@ -523,7 +534,7 @@ $('#btnCheckKey').onclick = async () => {
   const b = $('#btnCheckKey'); b.disabled = true; setKeyStatus('Проверяю…');
   try {
     const r = await api('/chat/completions', {model: S.vision, max_completion_tokens: 5, messages: [{role: 'user', content: 'ok'}]});
-    if (r.ok) { setKeyStatus(`✓ Ключ работает, модель ${S.vision} доступна`, 'var(--ok)'); log('sys', 'Ключ OpenAI проверен: работает'); return; }
+    if (r.ok) { setKeyStatus(`✓ Ключ работает, модель ${S.vision} доступна`, 'var(--ok)'); log('sys', 'Ключ OpenAI проверен: работает'); warmUp(); return; }
     let msg = '', code = '';
     try { const j = await r.json(); msg = j.error?.message || ''; code = (j.error?.code || '') + ' ' + (j.error?.type || ''); } catch {}
     let human;
@@ -700,7 +711,7 @@ function renderPreview(){
 const ticker = new Worker(URL.createObjectURL(new Blob(
   ['let id;onmessage=e=>{clearInterval(id);if(e.data>0)id=setInterval(()=>postMessage(0),e.data)}'], {type:'text/javascript'})));
 ticker.onmessage = () => tick();
-function restartTicker(){ ticker.postMessage(stream ? Math.max(150, S.interval || 400) : 0); }
+function restartTicker(){ ticker.postMessage(stream ? Math.max(sourceKind === 'camera' ? 120 : 150, Math.min(S.interval || 250, sourceKind === 'camera' ? 150 : 2000)) : 0); }
 
 async function grab(){
   // camera: the playing <video> is the fastest frame source; grabFrame() on a webcam stalls it
@@ -798,7 +809,7 @@ function analyze(frame, fw, fh){
 function makeCrop(frame, sx, sy, sw, sh){
   const c = document.createElement('canvas');
   // small camera crops are upscaled a bit so letters stay legible
-  const scale = S.ocr === 'gpt' ? Math.min(sourceKind === 'camera' ? 2 : 1, 800 / sw) : Math.min(2.5, 1800 / sw);
+  const scale = S.ocr === 'gpt' ? Math.min(sourceKind === 'camera' ? 2 : 1, (S.speed === 'quality' ? 800 : 640) / sw) : Math.min(2.5, 1800 / sw);
   c.width = Math.max(1, Math.round(sw*scale)); c.height = Math.max(1, Math.round(sh*scale));
   c.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
   const cv = $('#crop'); cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
@@ -852,7 +863,9 @@ async function ocrGPT(crop){
   const sys = [
     'Ты читаешь субтитры с кадра видеоигры GTA и готовишь их для озвучки.',
     'Обычный формат строки: «Имя: реплика». Имя может быть цветным. На кадре может быть 1–2 реплики разных персонажей.',
-    'Верни строго JSON: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика","tone":"интонация 2-5 словами"}]}.',
+    S.speed === 'quality'
+      ? 'Верни строго JSON: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика","tone":"интонация 2-5 словами"}]}.'
+      : 'Верни строго JSON без лишних полей: {"lines":[{"speaker":"имя как на экране или пустая строка","gender":"male|female|unknown","text":"реплика"}]}.',
     'Если субтитров нет или текст нечитаем — {"lines":[]}. Ничего не придумывай, не добавляй текст, которого нет. Игнорируй элементы интерфейса, подсказки управления, деньги, карту.',
     'gender определи по имени и по знанию персонажей GTA. Известные персонажи: ' + (known || 'нет') + '.',
     S.translate ? 'Поле text всегда на русском: если субтитры на другом языке — переведи живо и естественно, как в хорошем дубляже, сохранив мат и сленг по смыслу. speaker оставь как на экране.'
@@ -862,6 +875,7 @@ async function ocrGPT(crop){
   const r = await api('/chat/completions', {
     model: S.vision,
     response_format: {type: 'json_object'},
+    max_completion_tokens: 400,
     messages: [
       {role: 'system', content: sys},
       {role: 'user', content: [
@@ -957,7 +971,42 @@ function handleLine(ln, t){
   }
   if (member.id) { lastSpeaker = member; lastSpeakerAt = now; }
   log('line', text, displayName(member), (ln.ms ? `распознано за ${ln.ms} мс` : '') + (ln.tone ? ` · ${ln.tone}` : ''));
-  enqueue({member, text, tone: ln.tone || '', t});
+  enqueue({member, text, tone: ln.tone || '', t, ocrMs: ln.ms || 0});
+}
+
+/* ---------------- speed presets ---------------- */
+const SPEEDS = {
+  quality: {vision: 'gpt-4.1-mini', ttsModel: 'gpt-4o-mini-tts', tts: 'openai'},
+  fast:    {vision: 'gpt-4.1-mini', ttsModel: 'tts-1',           tts: 'openai'},
+  turbo:   {vision: 'gpt-4.1-nano', ttsModel: 'tts-1',           tts: 'openai'},
+  instant: {vision: 'gpt-4.1-mini', ttsModel: 'tts-1',           tts: 'browser'},
+};
+function detectSpeed(){
+  for (const [k, p] of Object.entries(SPEEDS)) if (p.vision === S.vision && p.ttsModel === S.ttsModel && p.tts === S.tts) return k;
+  return 'custom';
+}
+$('#speedSel').value = S.speed = detectSpeed(); saveS();
+$('#speedSel').onchange = e => {
+  const p = SPEEDS[e.target.value];
+  S.speed = e.target.value;
+  if (p) Object.assign(S, p);
+  saveS(); syncInputs(); setKeyStatus('', '');
+};
+['vision', 'ttsModel', 'tts'].forEach(k => document.querySelector(`[data-k=${k}]`).addEventListener('input', () => {
+  S.speed = detectSpeed(); $('#speedSel').value = S.speed; saveS();
+}));
+
+// tts-1 knows fewer voices: map the newer ones to the closest it has
+const TTS1_VOICES = ['alloy','ash','coral','echo','fable','onyx','nova','sage','shimmer'];
+const TTS1_MAP = {ballad: 'echo', verse: 'ash', marin: 'coral', cedar: 'onyx'};
+function voiceForModel(v){ return /^tts-1/.test(S.ttsModel) && !TTS1_VOICES.includes(v) ? (TTS1_MAP[v] || 'alloy') : v; }
+
+// open the TLS connection and CORS preflights up front, so the first real line is not slower:
+// empty bodies are rejected instantly and cost nothing
+function warmUp(){
+  if (SHOWCASE || !S.apiKey || S.ocr !== 'gpt') return;
+  api('/chat/completions', {}).catch(() => {});
+  if (ttsMode() === 'openai') api('/audio/speech', {}).catch(() => {});
 }
 
 /* ---------------- speech ---------------- */
@@ -981,9 +1030,11 @@ function buildInstructions(m, tone){
 
 async function synthOpenAI(item){
   const m = item.member;
-  const body = {model: S.ttsModel, voice: m.voice || 'alloy', input: item.text, response_format: 'mp3'};
+  const body = {model: S.ttsModel, voice: voiceForModel(m.voice || 'alloy'), input: item.text, response_format: 'mp3'};
   if (!/^tts-1/.test(S.ttsModel)) body.instructions = buildInstructions(m, item.tone);
+  const t0 = performance.now();
   let r = await api('/audio/speech', body);
+  item.ttsMs = Math.round(performance.now() - t0);
   if (!r.ok && r.status === 400 && body.voice !== 'alloy') { body.voice = 'alloy'; r = await api('/audio/speech', body); }
   if (!r.ok) throw await apiError(r);
   stats.cost += item.text.length / 14 * 0.00025; updStats();
@@ -1065,7 +1116,13 @@ function speakSystem(item, rate){
   });
 }
 
-function showLag(item){ if (!item.test) $('#stLag').textContent = ((Date.now() - item.t) / 1000).toFixed(1) + ' с'; }
+function showLag(item){
+  if (item.test) return;
+  const sec = ms => (ms / 1000).toFixed(1);
+  const total = Date.now() - item.t, ocr = item.ocrMs || 0, tts = item.ttsMs || 0;
+  $('#stLag').textContent = sec(total) + ' с';
+  $('#stLagParts').textContent = `замечено ${sec(Math.max(0, total - ocr - tts))} · распознано ${sec(ocr)} · голос ${sec(tts)} с`;
+}
 
 async function pump(){
   if (playing) return;
@@ -1115,6 +1172,7 @@ $('#btnDub').onclick = () => {
   if (!dubbing && S.ocr === 'gpt' && !S.apiKey) { log('err', 'Нужен OpenAI API-ключ — или выберите «Бесплатно, без API» в распознавании и «Голоса системы»'); return; }
   if (!dubbing && S.ocr === 'free') getTess().catch(e => log('err', 'Tesseract: ' + e.message));
   setDubbing(!dubbing);
+  if (dubbing) warmUp();
 };
 $('#btnForce').onclick = () => { forceNext = true; };
 $('#btnTestKey').onclick = () => enqueue({member: cast[0] || {names: 'Тест', gender: 'male', voice: 'alloy', note: ''}, text: 'Проверка связи. Дубляж работает, можно играть.', tone: 'бодро', t: Date.now(), test: true});
